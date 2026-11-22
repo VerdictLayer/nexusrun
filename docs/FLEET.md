@@ -321,7 +321,9 @@ nothing about the release, so the rollout continues on the other hosts, and
 the dashboard shows the host as "No model fits" instead of rejected. Cloud
 does not offer that release to the host again. A canary that no model fits
 counts as done, but at least one canary must activate before the rollout
-opens. Every other case where no candidate is eligible, including every
+opens. `fleet release` warns before publishing when no candidate fits a host
+in the channel, by the memory each host last reported, and when no host in
+the channel could run the release at all; it publishes either way. Every other case where no candidate is eligible, including every
 candidate failing a test or being ruled out by `min_context` or
 `max_size_mb`, rejects the release with the `evaluation` code and pauses the
 rollout, as with any failed test. The `--timeout` of `sync`, `watch` and

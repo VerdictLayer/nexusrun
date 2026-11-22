@@ -232,6 +232,11 @@ func newFleetReleaseCmd(rollback bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if !rollback {
+			for _, w := range releaseWarnings(cmd.Context(), client, args[0], channel, digest) {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
+			}
+		}
 		body := map[string]any{"repository": client.Repository, "channel": channel, "canaryCount": canaries}
 		if !rollback {
 			body["digest"] = digest
@@ -257,6 +262,37 @@ func newFleetReleaseCmd(rollback bool) *cobra.Command {
 		_ = c.MarkFlagRequired("runtime")
 	}
 	return c
+}
+
+// releaseWarnings checks a release against the hosts enrolled in its
+// channel before it is published, from the artifact's manifest and the
+// memory each host last reported. It only advises: a check that cannot run
+// says so and publishing goes ahead.
+func releaseWarnings(ctx context.Context, client *fleet.Client, repository, channel, digest string) []string {
+	m, om, err := unit.InspectPinned(ctx, repository, digest, client.Token)
+	if err != nil {
+		return []string{"could not check the artifact against this channel's hosts: " + err.Error()}
+	}
+	var status struct {
+		Hosts []struct {
+			Name       string `json:"name"`
+			Repository string `json:"repository"`
+			Channel    string `json:"channel"`
+			Hardware   struct {
+				RAMMB int64 `json:"ramMB"`
+			} `json:"hardware"`
+		} `json:"hosts"`
+	}
+	if err = client.Admin(ctx, "GET", "status", nil, &status); err != nil {
+		return []string{"could not check the artifact against this channel's hosts: " + err.Error()}
+	}
+	var hosts []fleet.ChannelHost
+	for _, h := range status.Hosts {
+		if strings.EqualFold(h.Repository, client.Repository) && h.Channel == channel {
+			hosts = append(hosts, fleet.ChannelHost{Name: h.Name, RAMMB: h.Hardware.RAMMB})
+		}
+	}
+	return fleet.PublishWarnings(m, om, hosts)
 }
 
 func newFleetPauseCmd() *cobra.Command {

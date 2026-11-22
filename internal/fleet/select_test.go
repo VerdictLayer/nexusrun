@@ -255,3 +255,25 @@ func TestSyncSkipsAReleaseNoCandidateFits(t *testing.T) {
 		t.Fatal("activated a release no candidate fits")
 	}
 }
+
+func TestPublishWarningsNameHostsNoCandidateFits(t *testing.T) {
+	m, om := candidateUnit(900*mb, 2000*mb)
+	hosts := []ChannelHost{{"kiosk", 1000}, {"server", 16000}, {"unknown", 0}}
+	w := PublishWarnings(m, om, hosts)
+	if len(w) != 1 || !strings.Contains(w[0], "kiosk (1000 MB)") {
+		t.Fatalf("%q", w)
+	}
+	if w = PublishWarnings(m, om, hosts[:1]); len(w) != 2 || !strings.Contains(w[1], "cannot activate anywhere") {
+		t.Fatalf("%q", w)
+	}
+	m.Models[0].Requirements = &manifest.Requirements{MaxSizeMB: 100}
+	if w = PublishWarnings(m, om, hosts); len(w) != 1 || !strings.Contains(w[0], "whatever its memory") {
+		t.Fatalf("%q", w)
+	}
+	single, sm := candidateUnit(900 * mb)
+	single.Models[0].Candidates = nil
+	sm.Layers[0].Annotations[unit.AnnotationModelID] = "main"
+	if w = PublishWarnings(single, sm, hosts); w != nil {
+		t.Fatalf("single-model release warned: %q", w)
+	}
+}

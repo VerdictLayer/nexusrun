@@ -50,12 +50,10 @@ func PullPinnedSelect(ctx context.Context, s *store.Store, repository, wanted, t
 	if err != nil || d.Algorithm() != digest.SHA256 || d.Validate() != nil {
 		return errors.New("a valid SHA-256 artifact digest is required")
 	}
-	repo, err := remote.NewRepository(repository)
+	repo, err := pinnedRepository(repository, token)
 	if err != nil {
-		return errors.New("invalid fleet repository")
+		return err
 	}
-	repo.PlainHTTP = isLocalRegistry(repo.Reference.Registry)
-	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache(), Credential: auth.StaticCredential(repo.Reference.Registry, auth.Credential{Username: "fleet", Password: token})}
 	dst, err := oci.New(s.UnitsDir())
 	if err != nil {
 		return err
@@ -102,6 +100,35 @@ func PullPinnedSelect(ctx context.Context, s *store.Store, repository, wanted, t
 		}
 	}
 	return nil
+}
+
+func pinnedRepository(repository, token string) (*remote.Repository, error) {
+	repo, err := remote.NewRepository(repository)
+	if err != nil {
+		return nil, errors.New("invalid fleet repository")
+	}
+	repo.PlainHTTP = isLocalRegistry(repo.Reference.Registry)
+	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache(), Credential: auth.StaticCredential(repo.Reference.Registry, auth.Credential{Username: "fleet", Password: token})}
+	return repo, nil
+}
+
+// InspectPinned reads one pushed digest's OCI manifest and unit config,
+// verified as they are read, without downloading any layer.
+func InspectPinned(ctx context.Context, repository, wanted, token string) (*manifest.Manifest, ocispec.Manifest, error) {
+	d, err := digest.Parse(wanted)
+	if err != nil || d.Algorithm() != digest.SHA256 || d.Validate() != nil {
+		return nil, ocispec.Manifest{}, errors.New("a valid SHA-256 artifact digest is required")
+	}
+	repo, err := pinnedRepository(repository, token)
+	if err != nil {
+		return nil, ocispec.Manifest{}, err
+	}
+	root, err := repo.Resolve(ctx, wanted)
+	if err != nil || root.Digest != d {
+		return nil, ocispec.Manifest{}, errors.New("artifact not found in the registry")
+	}
+	_, _, om, m, err := fetchUnitManifest(ctx, repo, root)
+	return m, om, err
 }
 
 // fetchUnitManifest reads and checks a unit's OCI manifest and its config,

@@ -253,3 +253,39 @@ func (sel *Selection) summary() string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// ChannelHost is an enrolled host as Cloud reports it, with the memory it
+// last reported (0 when unknown).
+type ChannelHost struct {
+	Name  string
+	RAMMB int64
+}
+
+// PublishWarnings checks a release before it is published, by the rules its
+// hosts will apply before downloading: it names each host that no candidate
+// model fits, and says so when no host could run the release at all. A
+// release without candidate models has nothing to check here.
+func PublishWarnings(m *manifest.Manifest, om ocispec.Manifest, hosts []ChannelHost) []string {
+	mod, choices, err := releaseModels(m, om)
+	if err != nil {
+		return []string{"every host will reject this artifact: " + err.Error()}
+	}
+	if !mod.Auto() {
+		return nil
+	}
+	if sel, keep := planSelection(mod, choices, 0); len(keep) == 0 {
+		return []string{"every host will reject this release, whatever its memory: " + sel.summary()}
+	}
+	var out []string
+	unfit := 0
+	for _, h := range hosts {
+		if _, keep := planSelection(mod, choices, h.RAMMB); len(keep) == 0 {
+			unfit++
+			out = append(out, fmt.Sprintf("no candidate model fits %s (%d MB); it will keep its current release", h.Name, h.RAMMB))
+		}
+	}
+	if unfit > 0 && unfit == len(hosts) {
+		out = append(out, "no host in this channel can run any candidate, so the release cannot activate anywhere")
+	}
+	return out
+}
