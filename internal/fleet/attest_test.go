@@ -97,13 +97,13 @@ func TestTamperedRecordFailsVerification(t *testing.T) {
 func TestHostWithoutKeyReportsUnsignedAndCorruptKeyIsAnError(t *testing.T) {
 	home, r := fixture(t)
 	e, _ := LoadEnrollment(home)
-	if a, err := attest(home, e, r, Evaluation{r.ID, "active", 1, 1, "ok"}, nil); a != nil || err != nil {
+	if a, err := attest(home, e, r, Evaluation{r.ID, "active", 1, 1, "ok"}, nil, nil); a != nil || err != nil {
 		t.Fatalf("%v %v", a, err)
 	}
 	if err := writePrivate(hostKeyPath(home), hostKey{"not-a-key"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := attest(home, e, r, Evaluation{r.ID, "active", 1, 1, "ok"}, nil); err == nil {
+	if _, err := attest(home, e, r, Evaluation{r.ID, "active", 1, 1, "ok"}, nil, nil); err == nil {
 		t.Fatal("unreadable host key fell back to an unsigned report")
 	}
 }

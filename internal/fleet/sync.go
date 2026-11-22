@@ -17,6 +17,8 @@ type Outcome struct {
 	Total  int
 	Code   string
 	Suite  *SuiteOutcome
+	// Selection is how the model was chosen, for a release that selects one.
+	Selection *Selection
 	// Detail says why a candidate failed. It is shown on this host only and
 	// never reported: it can name local paths and test output.
 	Detail string
@@ -58,8 +60,8 @@ func syncLocked(ctx context.Context, home string, hw Hardware, control Control, 
 	}
 	// pending records a decision and its signed statement together, before
 	// it is reported, so a lost connection cannot separate them.
-	pending := func(r Release, ev Evaluation, suite *SuiteOutcome) error {
-		proof, err := attest(home, e, r, ev, suite)
+	pending := func(r Release, ev Evaluation, out Outcome) error {
+		proof, err := attest(home, e, r, ev, out.Suite, out.Selection)
 		if err != nil {
 			return err
 		}
@@ -110,7 +112,7 @@ func syncLocked(ctx context.Context, home string, hw Hardware, control Control, 
 			out.Code = "evaluation"
 		}
 		s.LastCode = out.Code
-		if err = pending(r, Evaluation{r.ID, "rejected", out.Passed, out.Total, out.Code}, out.Suite); err != nil {
+		if err = pending(r, Evaluation{r.ID, "rejected", out.Passed, out.Total, out.Code}, out); err != nil {
 			return Result{}, err
 		}
 		if _, reportErr := report(); reportErr == nil {
@@ -124,7 +126,7 @@ func syncLocked(ctx context.Context, home string, hw Hardware, control Control, 
 		}
 		return Result{Status: "rejected", ReleaseID: r.ID, Code: out.Code}, fmt.Errorf("candidate release rejected (%s); active release preserved", why)
 	}
-	if err = pending(r, Evaluation{r.ID, "prepared", out.Passed, out.Total, "ok"}, out.Suite); err != nil {
+	if err = pending(r, Evaluation{r.ID, "prepared", out.Passed, out.Total, "ok"}, out); err != nil {
 		return Result{}, err
 	}
 	// Reauthorize after testing: a failure on another canary, a pause, or a
@@ -143,9 +145,9 @@ func syncLocked(ctx context.Context, home string, hw Hardware, control Control, 
 		return Result{}, ctx.Err()
 	}
 	s.Previous = s.Active
-	s.Active = &Activation{r, out.Passed, out.Total, out.Suite}
+	s.Active = &Activation{r, out.Passed, out.Total, out.Suite, out.Selection}
 	s.LastCode = ""
-	if err = pending(r, Evaluation{r.ID, "active", out.Passed, out.Total, "ok"}, out.Suite); err != nil {
+	if err = pending(r, Evaluation{r.ID, "active", out.Passed, out.Total, "ok"}, out); err != nil {
 		return Result{}, err
 	}
 	if _, err = report(); err != nil {

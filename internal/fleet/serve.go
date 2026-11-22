@@ -90,7 +90,7 @@ func NewEndpoint(home string) *Endpoint {
 		home:   home,
 		active: func() (*Release, error) { return activeRelease(home) },
 		open: func(ctx context.Context, r Release) (chatter, string, error) {
-			a, err := OpenAgent(ctx, home, r)
+			a, err := OpenAgent(ctx, home, r, selectedLayer(home, r.ID))
 			if err != nil {
 				return nil, "", err
 			}

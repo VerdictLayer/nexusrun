@@ -337,6 +337,35 @@ func Digest(ctx context.Context, s *store.Store, ref string) (string, error) {
 	return desc.Digest.String(), nil
 }
 
+// UnpackSource extracts only a unit's source layer into destDir. Unlike
+// Unpack it never reads or copies model weights, so it works on an artifact
+// that holds only some of its model layers.
+func UnpackSource(ctx context.Context, s *store.Store, ref, destDir string) error {
+	st, err := oci.New(s.UnitsDir())
+	if err != nil {
+		return err
+	}
+	_, om, err := Resolve(ctx, s, ref)
+	if err != nil {
+		return err
+	}
+	for _, layer := range om.Layers {
+		if layer.MediaType != MediaTypeSource {
+			continue
+		}
+		rc, err := st.Fetch(ctx, layer)
+		if err != nil {
+			return err
+		}
+		err = untarGz(rc, destDir)
+		rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Unpack extracts a unit's source layer into destDir and returns the
 // paths of any sealed model layers, keyed by model ID.
 func Unpack(ctx context.Context, s *store.Store, ref, destDir string) (map[string]string, error) {

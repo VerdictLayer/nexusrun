@@ -182,6 +182,11 @@ machine has to measure them to choose, and an air-gapped device cannot
 fetch what is missing. That is expensive and deliberate, and it is logged
 per candidate.
 
+**In a fleet release**, each host makes the choice with the release's
+acceptance suite, downloading only the candidates that fit it, and keeps that
+choice for the release. A candidate must pass every test to be chosen. See
+[Let each host choose its model](FLEET.md#let-each-host-choose-its-model).
+
 **In a workflow**, give the agent an explicit `model:`. A workflow stage
 running a unit that selects its own model would re-select per run;
 `nexus compose up` says so rather than guessing.

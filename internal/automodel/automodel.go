@@ -305,6 +305,17 @@ func Select(ctx context.Context, opts Options) (*Decision, error) {
 	return dec, nil
 }
 
+// Pick applies a selection strategy to candidates measured elsewhere, such as
+// on a fleet host, so every path that selects a model ranks the same way. A
+// row with Rejected set is never chosen; rows below min_quality_score are
+// marked rejected. It returns the index of the winner and why it won.
+func Pick(rows []Considered, req *manifest.Requirements, strategy string) (int, string, error) {
+	if req == nil {
+		req = &manifest.Requirements{}
+	}
+	return pick(rows, req, strategy)
+}
+
 // pick applies the selection strategy to the measured candidates.
 func pick(rows []Considered, req *manifest.Requirements, strategy string) (int, string, error) {
 	type entry struct {

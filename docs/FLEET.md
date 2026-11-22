@@ -26,10 +26,12 @@ the rest of its channel receives permission to activate it.
 - Keep an internet connection for enrollment, artifact downloads, and updates.
   An activated release can run while disconnected.
 
-Fleet accepts sealed, single-model chat agents with an included acceptance
-suite. An agent may use script tools and secrets (see
-[Tools and secrets](#tools-and-secrets)); MCP servers and model
-auto-selection are excluded. Test prompts and expected answers in the suite
+Fleet accepts sealed chat agents with an included acceptance suite. An agent
+names one model, or lists candidate models and lets each host choose the one
+that passes its tests there (see
+[Let each host choose its model](#let-each-host-choose-its-model)). An agent
+may use script tools and secrets (see [Tools and secrets](#tools-and-secrets));
+MCP servers are excluded. Test prompts and expected answers in the suite
 travel inside the published artifact: use synthetic, non-private examples.
 
 Run the commands below from the `nexusrun` source folder. Replace `YOUR_ORG`
@@ -269,6 +271,70 @@ the release's files. A tool may use a program the host provides, such as
 `/bin/sh` or `python3`. Each host runs the acceptance tests itself, so a host
 without that program fails them and keeps its working release.
 
+## Let each host choose its model
+
+A model that suits a workstation can be too large for a small host, and the
+model a small host can run may be weaker than what a larger one could use.
+Instead of naming one model, an agent can list candidates. Each host picks
+the one that passes the agent's acceptance tests on that host's own hardware.
+
+```yaml
+models:
+  - id: main
+    context: 2048
+    requirements:
+      min_context: 2048
+    candidates:
+      - source: ollama:qwen2.5:1.5b
+        weight: 1.0
+      - source: ollama:deepseek-coder
+        weight: 0.9
+    selection_strategy: best_eval_score
+```
+
+Build it with `--seal` as usual; every candidate's weights go into the
+artifact as separate layers, at most eight. On each host, the release then
+goes through these steps:
+
+1. **Before downloading weights**, the host skips candidates it can rule out
+   from the artifact's manifest: a context window below `min_context`,
+   weights above `max_size_mb`, or weights that do not fit in memory. Weights
+   fit when their size plus a quarter is no more than the host's memory. When
+   the agent runs under a memory limit, such as a systemd `MemoryMax` or a
+   container limit, that limit counts instead of the machine's total.
+2. The host downloads only the remaining candidates and runs the acceptance
+   suite with each one, on the release's runtime.
+3. A candidate is eligible only if it passed **every** test. Among the
+   eligible ones, `selection_strategy` decides: `best_eval_score` (ties broken
+   by `weight`, then speed), `fastest_passing`, or `smallest_passing`. These
+   are the same rules [auto-model selection](AUTOMODEL.md) uses on a single
+   computer.
+4. The host deletes the weights of every candidate it did not choose, then
+   activates the release with the chosen model. The choice is fixed for that
+   release: `fleet run` and `fleet serve` use it, and the host chooses again
+   only for a new release.
+
+If no candidate is eligible, the host rejects the release with the
+`evaluation` code and keeps its active release, as with any failed test. The
+`--timeout` of `sync`, `watch` and `serve` covers testing every candidate.
+
+The signed record shows each host's choice and every candidate's result:
+
+```text
+  host-a               verified
+                       model ollama:qwen2.5:1.5b (best_eval_score)
+                         ollama:qwen2.5:1.5b                  940 MB    2/2   56.7 tok/s  selected
+                         ollama:deepseek-coder                740 MB    2/2   41.8 tok/s  passed
+  host-b               verified
+                       model ollama:deepseek-coder (best_eval_score)
+                         ollama:qwen2.5:1.5b                  940 MB                      skipped: memory
+                         ollama:deepseek-coder                740 MB    2/2   41.1 tok/s  selected
+```
+
+The acceptance suite is the only measure of quality here. A candidate that
+passes a two-case suite can still give weak answers to everything else, so
+write cases that cover what the agent is for before relying on the choice.
+
 ## Signed release records
 
 Each host signs every result it reports with its own key: what it tested
@@ -288,7 +354,9 @@ release) or the CLI, and verify it anywhere, offline:
 `verify` checks every signature against the host's recorded key and checks
 that each signed statement matches the release and the result shown. It
 exits non-zero if any report fails. A record contains test case names and
-pass or fail, never prompts, answers, secrets, or host paths.
+pass or fail, never prompts, answers, secrets, or host paths. For an agent
+with candidate models, it also contains each candidate's name, layer digest,
+size, test result and generation speed.
 
 The host keys in a record come from Cloud. To confirm a key is really a
 host's own, compare the fingerprint `verify` prints with the `hostKey` in
@@ -299,12 +367,14 @@ host's own, compare the fingerprint `verify` prints with the `hostKey` in
 Fleet's control plane uses outbound HTTPS; it adds no inbound listener on a
 host. An active release, its weights, and its managed runtime remain local.
 Check-ins contain hardware totals, release IDs, acceptance counts and failure
-codes, and the host's signed statement of the same with test case names—not
-inference prompts, generated answers, local paths, or credentials.
+codes, and the host's signed statement of the same with test case names and,
+for candidate models, each candidate's result—not inference prompts,
+generated answers, local paths, or credentials.
 
 Allow space for downloaded model layers, extraction during testing, and
 retained releases. Each release has an isolated store; shared model weights
-are not deduplicated across releases. Preserve active and previous stores
+are not deduplicated across releases. For an agent with candidate models, a
+host keeps only the weights of the model it chose. Preserve active and previous stores
 and their runtimes. Disk budgets increase with the number and size of updates.
 
 For a permanently air-gapped destination, use a complete deployment bundle

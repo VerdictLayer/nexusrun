@@ -21,6 +21,8 @@ type Activation struct {
 	Passed  int           `json:"passed"`
 	Total   int           `json:"total"`
 	Suite   *SuiteOutcome `json:"suite,omitempty"`
+	// Selection fixes which candidate model this host runs for the release.
+	Selection *Selection `json:"selection,omitempty"`
 }
 
 type State struct {

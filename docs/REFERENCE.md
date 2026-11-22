@@ -207,8 +207,8 @@ Pull a unit into the local store.
 #### `nexus fleet`
 
 Outbound-only host enrollment and digest-pinned, test-gated rollouts through
-NexusRun Cloud. Hosts execute sealed single-model chat agents, with script
-tools and secrets, on Linux amd64 CPU using an exact preimported managed
+NexusRun Cloud. Hosts execute sealed chat agents, with one model or with
+candidate models each host chooses among, script tools and secrets, on Linux amd64 CPU using an exact preimported managed
 runtime. See [FLEET.md](FLEET.md) for the complete walkthrough and offline
 semantics.
 

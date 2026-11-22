@@ -44,6 +44,7 @@ type Statement struct {
 	Total      int           `json:"total"`
 	Code       string        `json:"code"`
 	Suite      *SuiteOutcome `json:"suite,omitempty"`
+	Selection  *Selection    `json:"selection,omitempty"`
 	Time       string        `json:"time"`
 }
 
@@ -101,7 +102,7 @@ func Fingerprint(publicKey string) string {
 // attest signs an evaluation report. A host enrolled before signing existed
 // has no key and reports unsigned; a key that exists but cannot be read is an
 // error, never a silent fallback to unsigned.
-func attest(home string, e Enrollment, r Release, ev Evaluation, suite *SuiteOutcome) (*Attestation, error) {
+func attest(home string, e Enrollment, r Release, ev Evaluation, suite *SuiteOutcome, sel *Selection) (*Attestation, error) {
 	key, err := LoadHostKey(home)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -112,7 +113,7 @@ func attest(home string, e Enrollment, r Release, ev Evaluation, suite *SuiteOut
 	b, err := json.Marshal(Statement{
 		Type: StatementType, HostID: e.HostID, Repository: e.Repository, Channel: e.Channel,
 		ReleaseID: r.ID, Digest: r.Digest, RuntimeID: r.RuntimeID,
-		Status: ev.Status, Passed: ev.Passed, Total: ev.Total, Code: ev.Code, Suite: suite,
+		Status: ev.Status, Passed: ev.Passed, Total: ev.Total, Code: ev.Code, Suite: suite, Selection: sel,
 		Time: time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {

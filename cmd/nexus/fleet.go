@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -113,7 +115,7 @@ func newFleetSyncCmd(watch bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		for {
 			op, cancel := context.WithTimeout(ctx, timeout)
@@ -137,7 +139,7 @@ func newFleetSyncCmd(watch bool) *cobra.Command {
 			}
 		}
 	}}
-	c.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "maximum time to download and test one candidate")
+	c.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "maximum time to download and test a release, including every candidate model")
 	c.Flags().DurationVar(&interval, "interval", 30*time.Second, "poll interval for watch")
 	return c
 }
@@ -150,7 +152,7 @@ func newFleetRunCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		res, err := fleet.Run(ctx, s.Root, prompt, tokens)
 		if err != nil {
@@ -301,14 +303,14 @@ release's own system prompt, sampling settings and tools.`, Args: cobra.NoArgs, 
 		if err != nil {
 			return err
 		}
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		logf := func(format string, args ...any) { fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...) }
 		return fleet.Serve(ctx, s.Root, fleet.ServeOptions{Addr: addr, Interval: interval, Timeout: timeout, Control: client, Logf: logf})
 	}}
 	c.Flags().StringVar(&addr, "addr", "127.0.0.1:7720", "listen address (loopback only)")
 	c.Flags().DurationVar(&interval, "interval", 30*time.Second, "how often to check for an update")
-	c.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "maximum time to download and test one candidate")
+	c.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "maximum time to download and test a release, including every candidate model")
 	return c
 }
 
@@ -397,6 +399,9 @@ func printRecord(cmd *cobra.Command, rec fleet.Record) error {
 			if c.Statement.Suite != nil {
 				fmt.Fprintf(w, "  %-20s suite %s (%d/%d cases)\n", "", c.Statement.Suite.Digest, passed, len(c.Statement.Suite.Cases))
 			}
+			if sel := c.Statement.Selection; sel != nil {
+				printSelection(w, sel)
+			}
 		}
 		if c.Fingerprint != "" {
 			fmt.Fprintf(w, "  %-20s key %s\n", "", c.Fingerprint)
@@ -410,4 +415,27 @@ func printRecord(cmd *cobra.Command, rec fleet.Record) error {
 		return fmt.Errorf("%d of %d report(s) could not be verified", bad, len(checks))
 	}
 	return nil
+}
+
+// printSelection shows how a host chose among a release's candidate models.
+func printSelection(w io.Writer, sel *fleet.Selection) {
+	chosen := sel.Model
+	if chosen == "" {
+		chosen = "none selected"
+	}
+	fmt.Fprintf(w, "  %-20s model %s (%s)\n", "", chosen, sel.Strategy)
+	for _, c := range sel.Candidates {
+		note := c.Status
+		if c.Reason != "" {
+			note += ": " + c.Reason
+		}
+		score, speed := "", ""
+		if c.Total > 0 {
+			score = fmt.Sprintf("%d/%d", c.Passed, c.Total)
+		}
+		if c.TokPerSec > 0 {
+			speed = fmt.Sprintf("%.1f tok/s", c.TokPerSec)
+		}
+		fmt.Fprintf(w, "  %-20s   %-32s %7d MB  %5s  %11s  %s\n", "", c.Source, c.SizeMB, score, speed, note)
+	}
 }

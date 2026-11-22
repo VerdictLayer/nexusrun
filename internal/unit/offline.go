@@ -90,7 +90,8 @@ func validateOffline(ctx context.Context, s *store.Store, ref, target string, mo
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if _, err = Unpack(ctx, s, ref, tmp); err != nil {
+	// Only the source tree is inspected; the weights are counted above.
+	if err = UnpackSource(ctx, s, ref, tmp); err != nil {
 		return err
 	}
 	if r := m.Installation.Runtime; r == nil && requireEmbeddedRuntime {

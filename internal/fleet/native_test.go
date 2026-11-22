@@ -25,7 +25,7 @@ func TestFleetRequiresExactlyOneMatchingSealedModel(t *testing.T) {
 		{"unsealed", []ocispec.Descriptor{layer}, "false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := modelLayer(m, ocispec.Manifest{Layers: tc.layers, Annotations: map[string]string{unit.AnnotationSealed: tc.sealed}})
+			_, _, err := releaseModels(m, ocispec.Manifest{Layers: tc.layers, Annotations: map[string]string{unit.AnnotationSealed: tc.sealed}})
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v, error=%v", tc.valid, err)
 			}
@@ -44,11 +44,11 @@ func TestFleetProfileAllowsScriptToolsAndSecretsButNotMCP(t *testing.T) {
 	m.Entrypoint.Type = "chat"
 	m.Tools = []manifest.Tool{{Name: "lookup", Exec: manifest.ToolExec{Type: manifest.ToolExecScript, Command: []string{"tools/lookup.sh"}}}}
 	m.Secrets = []manifest.SecretRef{{Name: "API_TOKEN"}}
-	if _, err := modelLayer(m, om); err != nil {
+	if _, _, err := releaseModels(m, om); err != nil {
 		t.Fatalf("tools and secrets refused: %v", err)
 	}
 	m.MCPServers = map[string]manifest.MCPServer{"files": {}}
-	if _, err := modelLayer(m, om); err == nil {
+	if _, _, err := releaseModels(m, om); err == nil {
 		t.Fatal("accepted an MCP server")
 	}
 }
