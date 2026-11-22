@@ -406,6 +406,8 @@ func Serve(ctx context.Context, home string, opts ServeOptions) error {
 		line := strings.TrimSpace(result.Status + " " + result.ReleaseID)
 		if syncErr != nil {
 			line += ": " + syncErr.Error()
+		} else if result.Detail != "" {
+			line += ": " + result.Detail
 		}
 		if line != last {
 			opts.Logf("sync: %s", line)

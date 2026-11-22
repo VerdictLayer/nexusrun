@@ -395,7 +395,11 @@ func printRecord(cmd *cobra.Command, rec fleet.Record) error {
 					}
 				}
 			}
-			fmt.Fprintf(w, "  %-20s %s · %d/%d tests · signed %s\n", "", c.Statement.Status, c.Statement.Passed, c.Statement.Total, c.Statement.Time)
+			if c.Statement.Code == fleet.CodeHardware {
+				fmt.Fprintf(w, "  %-20s skipped · no candidate model fits this host's memory · signed %s\n", "", c.Statement.Time)
+			} else {
+				fmt.Fprintf(w, "  %-20s %s · %d/%d tests · signed %s\n", "", c.Statement.Status, c.Statement.Passed, c.Statement.Total, c.Statement.Time)
+			}
 			if c.Statement.Suite != nil {
 				fmt.Fprintf(w, "  %-20s suite %s (%d/%d cases)\n", "", c.Statement.Suite.Digest, passed, len(c.Statement.Suite.Cases))
 			}

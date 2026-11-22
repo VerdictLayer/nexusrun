@@ -22,9 +22,12 @@ import (
 	"github.com/verdictlayer/nexusrun/internal/unit"
 )
 
+// HostHardware is what a host reports at check-in. Its memory is what this
+// agent can use, as model selection counts it, so a host held to a memory
+// limit does not appear to have the whole machine's.
 func HostHardware() Hardware {
 	h := hardware.Detect()
-	return Hardware{h.OS, h.Arch, h.CPUCores, h.TotalRAMMB}
+	return Hardware{h.OS, h.Arch, h.CPUCores, usableMemoryMB(h.TotalRAMMB)}
 }
 
 func pinnedRuntime(home string, r Release) (*engine.LlamaServer, error) {
@@ -334,7 +337,7 @@ func NativePrepare(home string) Prepare {
 			}
 			sel, keep = planSelection(mod, choices, hostMemoryMB())
 			if len(keep) == 0 {
-				return nil, failure("evaluation", errors.New("no candidate model can run on this host: "+sel.summary()))
+				return nil, failure(sel.noFitCode(), errors.New("no candidate model can run on this host: "+sel.summary()))
 			}
 			return keep, nil
 		}

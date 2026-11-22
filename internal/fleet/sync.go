@@ -29,6 +29,8 @@ type Result struct {
 	Status    string `json:"status"`
 	ReleaseID string `json:"releaseID,omitempty"`
 	Code      string `json:"code,omitempty"`
+	// Detail explains a skipped release on this host. It is never reported.
+	Detail string `json:"detail,omitempty"`
 }
 
 // Sync changes only the atomic active-release pointer. Candidate preparation
@@ -123,6 +125,11 @@ func syncLocked(ctx context.Context, home string, hw Hardware, control Control, 
 		why := out.Code
 		if out.Detail != "" {
 			why += ": " + out.Detail
+		}
+		if out.Code == CodeHardware {
+			// Not a failure of this host or of the release: the rollout
+			// continues elsewhere, and this host stays as it is.
+			return Result{Status: "skipped", ReleaseID: r.ID, Code: out.Code, Detail: out.Detail}, nil
 		}
 		return Result{Status: "rejected", ReleaseID: r.ID, Code: out.Code}, fmt.Errorf("candidate release rejected (%s); active release preserved", why)
 	}

@@ -213,3 +213,45 @@ func TestCgroupMemoryLimitTakesTheTightestOnThePath(t *testing.T) {
 		t.Fatalf("cgroup v1 reported a limit: %d", got)
 	}
 }
+
+// Only memory is this host's own reason; context and size limits rule a
+// candidate out on every host, so a release they empty is at fault.
+func TestNoFitIsHardwareOnlyWhenMemoryRuledOutACandidate(t *testing.T) {
+	m, om := candidateUnit(6000*mb, 3000*mb)
+	m.Models[0].Requirements = &manifest.Requirements{MaxSizeMB: 5000}
+	mod, choices, _ := releaseModels(m, om)
+	sel, keep := planSelection(mod, choices, 2048)
+	if len(keep) != 0 || sel.noFitCode() != CodeHardware {
+		t.Fatalf("size and memory: kept %d, code %q", len(keep), sel.noFitCode())
+	}
+	m.Models[0].Requirements.MaxSizeMB = 100
+	mod, choices, _ = releaseModels(m, om)
+	if sel, _ = planSelection(mod, choices, 0); sel.noFitCode() != "evaluation" {
+		t.Fatalf("size alone: code %q", sel.noFitCode())
+	}
+}
+
+// A host no candidate fits reports that, signed, and stays as it is without
+// calling it a failure.
+func TestSyncSkipsAReleaseNoCandidateFits(t *testing.T) {
+	home, r := fixture(t)
+	var reports []*Evaluation
+	control := controlFunc(func(_ context.Context, c Checkin) (Desired, error) {
+		if c.Report != nil {
+			reports = append(reports, c.Report)
+		}
+		return Desired{&r, true}, nil
+	})
+	res, err := Sync(context.Background(), home, hw, control, func(context.Context, Enrollment, Release) Outcome {
+		return Outcome{Code: CodeHardware, Detail: "no candidate model can run on this host", Selection: &Selection{Strategy: manifest.StrategyBestEval}}
+	})
+	if err != nil || res.Status != "skipped" || res.Code != CodeHardware || res.Detail == "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(reports) != 1 || reports[0].Status != "rejected" || reports[0].Code != CodeHardware {
+		t.Fatalf("reports %+v", reports)
+	}
+	if s, _ := LoadState(home); s.Active != nil {
+		t.Fatal("activated a release no candidate fits")
+	}
+}

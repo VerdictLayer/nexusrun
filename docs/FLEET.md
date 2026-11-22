@@ -116,7 +116,8 @@ to activate. Every remaining host also runs the acceptance tests itself.
 
 If a non-canary reports `canary`, run `sync` there again after the canary
 finishes. A rejected candidate pauses further activation and preserves that
-host's previous active release. Hosts that already activated are not
+host's previous active release. The one exception is a host that no
+candidate model fits ([below](#let-each-host-choose-its-model)). Hosts that already activated are not
 automatically moved backward: use a tested rollback when needed.
 
 ## 4. Ask the active agent a question
@@ -314,9 +315,17 @@ goes through these steps:
    release: `fleet run` and `fleet serve` use it, and the host chooses again
    only for a new release.
 
-If no candidate is eligible, the host rejects the release with the
-`evaluation` code and keeps its active release, as with any failed test. The
-`--timeout` of `sync`, `watch` and `serve` covers testing every candidate.
+If memory rules out every candidate before download, the host downloads no
+weights, reports the `hardware` code, and keeps its active release. That says
+nothing about the release, so the rollout continues on the other hosts, and
+the dashboard shows the host as "No model fits" instead of rejected. Cloud
+does not offer that release to the host again. A canary that no model fits
+counts as done, but at least one canary must activate before the rollout
+opens. Every other case where no candidate is eligible, including every
+candidate failing a test or being ruled out by `min_context` or
+`max_size_mb`, rejects the release with the `evaluation` code and pauses the
+rollout, as with any failed test. The `--timeout` of `sync`, `watch` and
+`serve` covers testing every candidate.
 
 The signed record shows each host's choice and every candidate's result:
 

@@ -122,8 +122,10 @@ func releaseModels(m *manifest.Manifest, om ocispec.Manifest) (*manifest.Model, 
 // hostMemoryMB is the memory this process can use: the machine's total, or
 // less when a cgroup limits it, as a systemd MemoryMax or a container memory
 // limit does. 0 means unknown.
-func hostMemoryMB() int64 {
-	total := hardware.Detect().TotalRAMMB
+func hostMemoryMB() int64 { return usableMemoryMB(hardware.Detect().TotalRAMMB) }
+
+// usableMemoryMB is total, or the cgroup limit when that is tighter.
+func usableMemoryMB(total int64) int64 {
 	if limit := cgroupMemoryLimitMB("/proc/self/cgroup", "/sys/fs/cgroup"); limit > 0 && (total <= 0 || limit < total) {
 		return limit
 	}
@@ -216,6 +218,24 @@ func (sel *Selection) choose(mod *manifest.Model, choices []modelChoice) (int, e
 	sel.Candidates[i].Status = CandidateSelected
 	sel.Model, sel.Layer = sel.Candidates[i].Source, sel.Candidates[i].Layer
 	return i, nil
+}
+
+// CodeHardware reports that no candidate model fits this host's memory. It
+// says nothing about the release itself, so Cloud does not pause the rollout
+// for it: the host keeps its current release and the others carry on.
+const CodeHardware = "hardware"
+
+// noFitCode is the report code when the checks before downloading rule out
+// every candidate. Context and size limits rule a candidate out on every
+// host alike, which is a fault in the release; memory is this host's own.
+// So the release is only excused when memory ruled out at least one of them.
+func (sel *Selection) noFitCode() string {
+	for _, c := range sel.Candidates {
+		if c.Reason == ReasonMemory {
+			return CodeHardware
+		}
+	}
+	return "evaluation"
 }
 
 // summary is one line per candidate, for the local error message.
