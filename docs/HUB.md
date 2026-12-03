@@ -29,7 +29,7 @@ the bundle, check it, unpack it and run its launcher:
 
 ```sh
 ollama pull granite3.1-dense:2b
-curl -LO https://github.com/verdictlayer/nexusrun/releases/download/<release>/<bundle>.tar.gz
+curl -LO https://nexusrun.dev/hub/downloads/<bundle>.tar.gz
 echo "<sha256>  <bundle>.tar.gz" | sha256sum -c
 mkdir log-inspector
 tar -xzf <bundle>.tar.gz -C log-inspector

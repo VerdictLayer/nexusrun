@@ -23,7 +23,7 @@
   "releases": [
     {
       "version": "0.1.0",
-      "status": "draft",
+      "status": "published",
       "unitRef": "log-inspector:0.1.0",
       "model": {
         "name": "Granite 3.1 2B Instruct Q4_K_M",
@@ -45,8 +45,26 @@
         "total": 10,
         "backend": "llama.cpp/server",
         "device": "cpu",
-        "record": "20261202T204156Z-log-inspector-acceptance"
-      }
+        "record": "20261203T023836Z-log-inspector-acceptance"
+      },
+      "targets": [
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "accelerator": "cpu",
+          "bundleUrl": "https://nexusrun.dev/hub/downloads/log-inspector-0.1.0-linux-amd64.tar.gz",
+          "bundleDigest": "sha256:618a54470e37e4870d0679f4f2420dd4bc3a7366e93cd2c59b64b33e846b88f0",
+          "downloadBytes": 11833405,
+          "requiredDiskBytes": 26678259,
+          "recommendedRamBytes": 6000000000,
+          "runtimeId": "llama.cpp/b5688/linux/amd64/6ec809f534a4ae1710fa25f77d2f7b92484499dca5fb9579e63a9d76e6b0a691",
+          "runtimeDigest": "sha256:6ec809f534a4ae1710fa25f77d2f7b92484499dca5fb9579e63a9d76e6b0a691",
+          "libc": "glibc>=2.35",
+          "fleetCompatible": false
+        }
+      ],
+      "unitDigest": "sha256:ac153cfa7de545816a2d79a78c9fac83f484d7f6a29e5abe1740b3aced545624",
+      "published": "2026-12-03"
     }
   ]
 }
