@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -446,6 +448,16 @@ func TestInstallDownloadChecksSizeDigestAndRedirects(t *testing.T) {
 	}
 	if err := try("good.tar.gz"); err != nil {
 		t.Fatalf("good download: %v", err)
+	}
+	// Progress names the release's file, not the temporary download.
+	var logged []string
+	app := testApp("0.1.0", srv.URL+"/good.tar.gz", d1, n1)
+	in := &Installer{Home: t.TempDir(), CheckModel: haveModel, Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
+	if _, _, err := in.Install(ctx, Request{App: &app, Release: &app.Releases[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(logged, "verifying and unpacking good.tar.gz") {
+		t.Fatalf("log = %q", logged)
 	}
 	if err := try("long.tar.gz"); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("oversized download: %v", err)

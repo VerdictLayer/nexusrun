@@ -185,8 +185,9 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 		return nil, false, err
 	}
 
-	archive := rq.From
+	archive, name := rq.From, filepath.Base(rq.From)
 	if archive == "" {
+		name = path.Base(r.Source.URL)
 		if archive, err = in.download(ctx, dir, r.Source); err != nil {
 			return nil, false, err
 		}
@@ -198,7 +199,7 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 		return nil, false, err
 	}
 	defer os.RemoveAll(stage)
-	in.logf("verifying and unpacking %s", filepath.Base(archive))
+	in.logf("verifying and unpacking %s", name)
 	if err := Extract(archive, stage, MaxSourceBytes); err != nil {
 		return nil, false, err
 	}
