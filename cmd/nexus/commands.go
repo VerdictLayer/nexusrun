@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/verdictlayer/nexusrun/internal/agent"
+	"github.com/verdictlayer/nexusrun/internal/attach"
 	"github.com/verdictlayer/nexusrun/internal/automodel"
 	"github.com/verdictlayer/nexusrun/internal/bench"
 	"github.com/verdictlayer/nexusrun/internal/checkpoint"
@@ -167,8 +168,8 @@ runtime for a supported target.`,
 // --- run ------------------------------------------------------------------
 
 func newRunCmd() *cobra.Command {
-	var prompt, device, backendName, sessionName, restorePath string
-	var maxTokens, maxTurns, trimAt int
+	var prompt, device, backendName, sessionName, restorePath, inputPath string
+	var maxTokens, maxTurns, trimAt, inputMax int
 	var jsonOut, noDaemon, noSandbox, autoModel, refreshBench, mcpDebug bool
 	var cacheTTL time.Duration
 	cmd := &cobra.Command{
@@ -182,6 +183,16 @@ func newRunCmd() *cobra.Command {
 				return err
 			}
 			ref := args[0]
+
+			// --input attaches a local text file as delimited, numbered,
+			// size-bounded data. It is formatted once, here, so the daemon
+			// and direct paths send identical prompts.
+			var attached *attach.Result
+			if inputPath != "" {
+				if prompt, attached, err = attachInput(prompt, inputPath, inputMax); err != nil {
+					return err
+				}
+			}
 
 			// Prefer a running daemon: it already holds the weights. Two
 			// kinds of unit are the exception — one declaring tools (the
@@ -214,6 +225,7 @@ func newRunCmd() *cobra.Command {
 					fmt.Println(res.Text)
 					fmt.Printf("\n— %d tokens · %.1f tok/s · %s on %s (daemon, %s)\n",
 						res.TokensOut, res.EvalTPS, res.Backend, strings.ToUpper(res.Device), state)
+					reportCitations(attached, res.Text)
 					return nil
 				}
 			}
@@ -573,10 +585,13 @@ func newRunCmd() *cobra.Command {
 				fmt.Printf(" · session %s", sess.Name)
 			}
 			fmt.Println()
+			reportCitations(attached, res.Text)
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&prompt, "prompt", "p", "", "prompt to send")
+	cmd.Flags().StringVar(&inputPath, "input", "", "attach a local text file (or - for stdin) after the prompt, numbered and size-limited")
+	cmd.Flags().IntVar(&inputMax, "input-max-bytes", attach.DefaultMaxBytes, "most bytes of --input to send; the end of the file is kept")
 	cmd.Flags().StringVar(&device, "device", "", "force device: npu, gpu, or cpu")
 	cmd.Flags().StringVar(&backendName, "backend", "", "force backend: llama.cpp, llama.cpp/server, ollama, onnxruntime")
 	cmd.Flags().IntVarP(&maxTokens, "max-tokens", "n", 256, "maximum tokens to generate")
@@ -597,6 +612,63 @@ func newRunCmd() *cobra.Command {
 		"before generating, keep only the most recent N messages of the session")
 	cmd.Flags().BoolVar(&mcpDebug, "mcp-debug", false, "log every MCP frame in both directions")
 	return cmd
+}
+
+// attachInput reads path (or stdin for "-") and appends it to prompt in the
+// shared attach format, telling the user on stderr what was trimmed or
+// redacted before anything reaches the model.
+func attachInput(prompt, path string, maxBytes int) (string, *attach.Result, error) {
+	var data []byte
+	var err error
+	name := filepath.Base(path)
+	if path == "-" {
+		name = "stdin"
+		data, err = attach.Read(os.Stdin)
+	} else {
+		var f *os.File
+		if f, err = os.Open(path); err != nil {
+			return "", nil, fmt.Errorf("--input: %w", err)
+		}
+		defer f.Close()
+		if info, serr := f.Stat(); serr == nil && !info.Mode().IsRegular() {
+			return "", nil, fmt.Errorf("--input %s is not a regular file", path)
+		}
+		data, err = attach.Read(f)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("--input: %w", err)
+	}
+	r, err := attach.Format(name, data, attach.Options{MaxBytes: maxBytes})
+	if err != nil {
+		return "", nil, fmt.Errorf("--input %s: %w", path, err)
+	}
+	logf("attached %s: %d line(s)", name, r.TotalLines)
+	for _, n := range r.Notes() {
+		logf("note: %s", n)
+	}
+	return attach.Compose(prompt, r), &r, nil
+}
+
+// reportCitations checks every "line N: quote" in an answer against the
+// attached input and says on stderr which ones do not hold up. Models get
+// line numbers wrong even when they quote correctly, and evidence is only
+// worth something if it can be trusted.
+func reportCitations(r *attach.Result, answer string) {
+	if r == nil {
+		return
+	}
+	checked, bad := r.CheckCitations(answer)
+	if checked == 0 {
+		return
+	}
+	if len(bad) == 0 {
+		logf("line check: all %d line reference(s) match %s", checked, r.Name)
+		return
+	}
+	logf("line check: %d of %d line reference(s) do not match %s:", len(bad), checked, r.Name)
+	for _, c := range bad {
+		logf("  %s", c)
+	}
 }
 
 // openSession resolves --session and --restore into the conversation this

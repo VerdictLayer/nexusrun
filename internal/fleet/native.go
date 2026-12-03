@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -263,8 +264,20 @@ func acceptanceSuite(dir string) (*eval.Suite, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	sum := sha256.Sum256(raw)
-	return suite, "sha256:" + hex.EncodeToString(sum[:]), nil
+	inputs, err := suite.ResolveInputs(filepath.Dir(path))
+	if err != nil {
+		return nil, "", err
+	}
+	// A suite without input files keeps the digest of its bytes alone, as
+	// before. Input files are part of what was tested, so when there are
+	// any they are folded in, each length-prefixed with its path.
+	h := sha256.New()
+	h.Write(raw)
+	for _, in := range inputs {
+		fmt.Fprintf(h, "\x00input %d %s %d\x00", len(in.Path), in.Path, len(in.Data))
+		h.Write(in.Data)
+	}
+	return suite, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // tested is one acceptance run: its outcome, the model's median throughput,

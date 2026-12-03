@@ -23,6 +23,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/verdictlayer/nexusrun/internal/attach"
 )
 
 const (
@@ -73,11 +75,64 @@ type Suite struct {
 
 // Case is one prompt and what the output must look like.
 type Case struct {
-	Name      string `yaml:"name"`
-	Prompt    string `yaml:"prompt"`
+	Name   string `yaml:"name"`
+	Prompt string `yaml:"prompt"`
+	// Input names a text file, relative to the suite file, that is attached
+	// after the prompt exactly as `nexus run --input` attaches it — the same
+	// numbering, size limit and redaction — so the suite measures what a
+	// user's run sends.
+	Input     string `yaml:"input,omitempty"`
 	System    string `yaml:"system,omitempty"`
 	MaxTokens int    `yaml:"max_tokens,omitempty"`
 	Expect    Expect `yaml:"expect"`
+
+	inputResolved bool
+	input         *attach.Result
+}
+
+// InputFile is one attached file a suite read, for digesting.
+type InputFile struct {
+	Path string // as written in the suite
+	Data []byte
+}
+
+// ResolveInputs reads every case's input file from dir (the suite file's
+// directory) and folds it into the case prompt. Paths may not leave dir.
+func (s *Suite) ResolveInputs(dir string) ([]InputFile, error) {
+	var files []InputFile
+	var root *os.Root
+	for i := range s.Cases {
+		c := &s.Cases[i]
+		if c.Input == "" || c.inputResolved {
+			continue
+		}
+		if root == nil {
+			r, err := os.OpenRoot(dir)
+			if err != nil {
+				return nil, err
+			}
+			defer r.Close()
+			root = r
+		}
+		f, err := root.Open(filepath.FromSlash(c.Input))
+		if err != nil {
+			return nil, fmt.Errorf("case %s: input: %w", c.Name, err)
+		}
+		data, err := attach.Read(f)
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("case %s: input %s: %w", c.Name, c.Input, err)
+		}
+		r, err := attach.Format(filepath.Base(c.Input), data, attach.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("case %s: input %s: %w", c.Name, c.Input, err)
+		}
+		c.Prompt = attach.Compose(c.Prompt, r)
+		c.inputResolved = true
+		c.input = &r
+		files = append(files, InputFile{Path: c.Input, Data: data})
+	}
+	return files, nil
 }
 
 // Parse decodes and validates suite bytes.
@@ -105,6 +160,9 @@ func Load(path string) (*Suite, error) {
 	}
 	s, err := Parse(data)
 	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := s.ResolveInputs(filepath.Dir(path)); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return s, nil
@@ -145,8 +203,14 @@ func (s *Suite) Validate() error {
 			errs = append(errs, label+": duplicate case name")
 		}
 		seen[c.Name] = true
-		if strings.TrimSpace(c.Prompt) == "" {
-			errs = append(errs, label+": prompt is required")
+		if strings.TrimSpace(c.Prompt) == "" && c.Input == "" {
+			errs = append(errs, label+": prompt or input is required")
+		}
+		if c.Input != "" {
+			clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(c.Input)))
+			if filepath.IsAbs(c.Input) || strings.HasPrefix(c.Input, "/") || clean == ".." || strings.HasPrefix(clean, "../") || clean != c.Input {
+				errs = append(errs, fmt.Sprintf("%s: input %q must be a clean path relative to the suite file", label, c.Input))
+			}
 		}
 		if c.Expect.IsEmpty() {
 			errs = append(errs, label+": expect must contain at least one assertion, or the case cannot fail")
@@ -155,6 +219,9 @@ func (s *Suite) Validate() error {
 			if _, err := regexp.Compile(expr); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: invalid regex %q: %v", label, expr, err))
 			}
+		}
+		if c.Expect.CitesInput && c.Input == "" {
+			errs = append(errs, label+": cites_input needs an input file to check citations against")
 		}
 		if c.Expect.MaxWords < 0 {
 			errs = append(errs, label+": max_words cannot be negative")

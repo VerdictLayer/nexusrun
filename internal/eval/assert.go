@@ -44,12 +44,17 @@ type Expect struct {
 	// MaxWords caps output length, for cases where brevity is the
 	// requirement being tested.
 	MaxWords int `yaml:"max_words,omitempty"`
+
+	// CitesInput requires the output to cite the case's input file at least
+	// once, as "line N: quote", and every such citation to quote text that
+	// really is on line N. Only valid on cases with an input.
+	CitesInput bool `yaml:"cites_input,omitempty"`
 }
 
 // IsEmpty reports whether the case asserts nothing at all.
 func (e Expect) IsEmpty() bool {
 	return len(e.Contains) == 0 && len(e.NotContains) == 0 && len(e.Regex) == 0 &&
-		e.Equals == "" && len(e.OneOf) == 0 && !e.JSON && e.MaxWords == 0
+		e.Equals == "" && len(e.OneOf) == 0 && !e.JSON && e.MaxWords == 0 && !e.CitesInput
 }
 
 // Check is the outcome of one assertion.

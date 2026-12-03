@@ -211,6 +211,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if err := opts.Suite.Validate(); err != nil {
 		return nil, err
 	}
+	for _, c := range opts.Suite.Cases {
+		// A suite parsed from bytes alone has not read its input files;
+		// running it would score the bare prompt as though it were the case.
+		if c.Input != "" && !c.inputResolved {
+			return nil, fmt.Errorf("case %s names input %s, which was not loaded; load the suite from its file", c.Name, c.Input)
+		}
+	}
 	if opts.Repeats <= 0 {
 		opts.Repeats = 1
 	}
@@ -408,6 +415,9 @@ func runTarget(ctx context.Context, c candidate, opts Options, temp float64, max
 			cr.Runs++
 			caseTPS = append(caseTPS, res.EvalTPS)
 			checks := cs.Expect.Check(res.Text, opts.Suite.CaseSensitive)
+			if cs.Expect.CitesInput {
+				checks = append(checks, citationCheck(cs, res.Text))
+			}
 			if Passed(checks) {
 				cr.Passes++
 			} else if cr.Failures == nil {
@@ -619,4 +629,29 @@ func slug(s string) string {
 		return "suite"
 	}
 	return out
+}
+
+// citationCheck verifies the output's "line N: quote" citations against the
+// case's input, using the same check `nexus run --input` reports.
+func citationCheck(cs Case, output string) Check {
+	c := Check{Kind: "cites_input", Want: "every line N: quote matches the input"}
+	if cs.input == nil {
+		c.Detail = "input was not loaded"
+		return c
+	}
+	checked, bad := cs.input.CheckCitations(output)
+	switch {
+	case checked == 0:
+		c.Detail = "no line citations found"
+	case len(bad) > 0:
+		var parts []string
+		for _, b := range bad {
+			parts = append(parts, b.String())
+		}
+		c.Detail = strings.Join(parts, "; ")
+	default:
+		c.Pass = true
+		c.Detail = fmt.Sprintf("%d citation(s) match", checked)
+	}
+	return c
 }

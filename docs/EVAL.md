@@ -148,6 +148,7 @@ cases:
 |---|---|
 | `name` | Unique; it is the key a diff between two runs joins on |
 | `prompt` | The user turn |
+| `input` | A text file, relative to the suite file, attached exactly as `nexus run --input` attaches it |
 | `system` | Overrides the suite's and the unit's system prompt |
 | `max_tokens` | Overrides the suite's cap |
 | `expect` | At least one assertion |
@@ -173,6 +174,7 @@ Every populated assertion must hold for the case to pass.
 | `one_of: [a, b]` | At least one appears |
 | `json: true` | Output parses as JSON (a wrapping ``` fence is stripped first) |
 | `max_words: n` | Output is at most n words |
+| `cites_input: true` | The output cites the case's `input` as `line N: quote` at least once, and every such quote is really on line N |
 
 Patterns are compiled during validation, not during the run — the
 alternative is discovering a typo after twenty minutes of generation.
