@@ -43,6 +43,7 @@ without containers, and picks the fastest accelerator available on each host.`,
 	root.AddCommand(
 		newInitCmd(),
 		newInstallCmd(),
+		newHubCmd(),
 		newRuntimeCmd(),
 		newBundleCmd(),
 		newBuildCmd(),

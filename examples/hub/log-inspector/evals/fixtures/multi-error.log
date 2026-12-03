@@ -1,0 +1,7 @@
+2026-11-29 22:10:01 INFO  worker-3 started, queue=emails
+2026-11-29 22:10:05 ERROR worker-3 smtp connect to mail.internal:587: connection refused
+2026-11-29 22:10:05 INFO  worker-3 retrying in 30s
+2026-11-29 22:10:35 ERROR worker-3 smtp connect to mail.internal:587: connection refused
+2026-11-29 22:11:02 ERROR worker-1 redis GET session:88 timed out after 2000ms
+2026-11-29 22:11:04 ERROR worker-1 redis GET session:91 timed out after 2000ms
+2026-11-29 22:11:05 WARN  worker-1 falling back to database for sessions

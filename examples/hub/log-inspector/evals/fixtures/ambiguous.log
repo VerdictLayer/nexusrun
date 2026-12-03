@@ -1,0 +1,5 @@
+2026-11-30 15:00:00 INFO  api p95 latency 180ms
+2026-11-30 15:05:00 INFO  api p95 latency 210ms
+2026-11-30 15:10:00 WARN  api p95 latency 640ms above target 300ms
+2026-11-30 15:15:00 INFO  api p95 latency 230ms
+2026-11-30 15:20:00 INFO  api p95 latency 190ms

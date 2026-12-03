@@ -1,0 +1,7 @@
+Nov 30 03:00:01 backup-01 CRON[2211]: (root) CMD (/usr/local/bin/backup.sh)
+Nov 30 03:00:02 backup-01 backup.sh[2212]: starting snapshot of /srv/data
+Nov 30 03:00:02 backup-01 backup.sh[2212]: target /mnt/backup free=1.2G needed=4.8G
+Nov 30 03:04:17 backup-01 backup.sh[2212]: copied 1.1G of 4.8G
+Nov 30 03:05:40 backup-01 backup.sh[2212]: write /mnt/backup/data-20261130.tar: No space left on device
+Nov 30 03:05:40 backup-01 backup.sh[2212]: ERROR snapshot failed, exit status 1
+Nov 30 03:05:41 backup-01 CRON[2211]: (root) MAIL (mailed 312 bytes of output)

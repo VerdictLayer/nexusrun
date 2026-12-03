@@ -404,6 +404,7 @@ fast inner loop while developing.
 | Document | What's in it |
 |---|---|
 | [docs/QUICKSTART.md](docs/QUICKSTART.md) | **Start here.** Install Ollama, download a small model, create the YAML, and run your first helper |
+| [docs/HUB.md](docs/HUB.md) | Install and run ready-made apps from the Hub, with a model you pull through Ollama |
 | [docs/OFFLINE_DEMO.md](docs/OFFLINE_DEMO.md) | Seal the same helper and carry a complete Linux deployment bundle to an offline computer |
 | [docs/FLEET.md](docs/FLEET.md) | Enroll Linux CPU hosts, release an agent through canaries, and keep execution local |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Build, repo map, how to add a backend or model source, testing |

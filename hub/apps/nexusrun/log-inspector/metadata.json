@@ -1,0 +1,52 @@
+{
+  "id": "nexusrun/log-inspector",
+  "name": "Log Inspector",
+  "summary": "Reads a log you give it and points at the lines that explain what went wrong.",
+  "description": "Give Log Inspector a log file, or pipe one in, and it answers with a short summary, the lines that show the problem, likely causes, and safe next checks. It runs entirely on your computer, with a model you pull through Ollama and its own inference engine. It reads only the input you pass it, never runs commands, and replaces obvious passwords, tokens and keys before the model sees them.",
+  "categories": [
+    "devops",
+    "offline"
+  ],
+  "publisher": "nexusrun",
+  "license": "Apache-2.0",
+  "sourceUrl": "https://github.com/verdictlayer/nexusrun/tree/main/examples/hub/log-inspector",
+  "supportUrl": "https://github.com/verdictlayer/nexusrun/issues",
+  "useCases": [
+    "Find the failing line in a service, cron or system log",
+    "Read journalctl or dmesg output on a machine without internet access",
+    "Get a second look at a log before opening an incident"
+  ],
+  "limitations": [
+    "Reads up to 8 KiB of a log by default, keeping the end; raise it with --input-max-bytes",
+    "Likely causes are hypotheses from the log text, not a diagnosis"
+  ],
+  "releases": [
+    {
+      "version": "0.1.0",
+      "status": "draft",
+      "unitRef": "log-inspector:0.1.0",
+      "model": {
+        "name": "Granite 3.1 2B Instruct Q4_K_M",
+        "source": "ollama:granite3.1-dense:2b",
+        "digest": "sha256:5c56bb0256a2c402e95282a29bb5cb747bb805eda0e14a84b1f6c594a297ec1a",
+        "bytes": 1569676320,
+        "license": "Apache-2.0"
+      },
+      "capabilities": [],
+      "secrets": [],
+      "sample": {
+        "command": "nexus hub run nexusrun/log-inspector -- --input ./backup.log",
+        "input": "Nov 30 03:00:01 backup-01 CRON[2211]: (root) CMD (/usr/local/bin/backup.sh)\nNov 30 03:00:02 backup-01 backup.sh[2212]: starting snapshot of /srv/data\nNov 30 03:00:02 backup-01 backup.sh[2212]: target /mnt/backup free=1.2G needed=4.8G\nNov 30 03:04:17 backup-01 backup.sh[2212]: copied 1.1G of 4.8G\nNov 30 03:05:40 backup-01 backup.sh[2212]: write /mnt/backup/data-20261130.tar: No space left on device\nNov 30 03:05:40 backup-01 backup.sh[2212]: ERROR snapshot failed, exit status 1\nNov 30 03:05:41 backup-01 CRON[2211]: (root) MAIL (mailed 312 bytes of output)",
+        "output": "Summary: The backup process failed due to insufficient disk space on the target /mnt/backup.\nEvidence:\n- line 5: write /mnt/backup/data-20261130.tar: No space left on device\nLikely causes:\n- The target directory /mnt/backup does not have enough free space to store the backup data.\nNext steps:\n- Check the current free space on /mnt/backup.\n- Increase the available disk space on /mnt/backup or adjust the backup process to use a different location with sufficient space.\n\nline check: all 1 line reference(s) match backup.log"
+      },
+      "evaluation": {
+        "suite": "log-inspector-acceptance",
+        "passed": 7,
+        "total": 10,
+        "backend": "llama.cpp/server",
+        "device": "cpu",
+        "record": "20261202T204156Z-log-inspector-acceptance"
+      }
+    }
+  ]
+}

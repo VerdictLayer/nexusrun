@@ -1,0 +1,6 @@
+2026-11-30 06:00:00 INFO  scheduler tick jobs=4
+2026-11-30 06:00:01 INFO  job cleanup-tmp finished in 0.4s
+2026-11-30 06:00:02 INFO  job rotate-logs finished in 1.1s
+2026-11-30 06:00:05 INFO  job refresh-cache finished in 3.2s
+2026-11-30 06:00:06 INFO  job send-digest finished in 0.9s
+2026-11-30 06:05:00 INFO  scheduler tick jobs=4
