@@ -1,10 +1,14 @@
 // Package hub is the client side of the NexusRun Hub: a small, curated,
-// signed catalog of complete applications, and an installer for the
-// target-specific bundles it lists.
+// signed catalog of applications, and an installer for them.
+//
+// An app is its unit source: the nexus.yaml, prompts and acceptance tests,
+// packed as a small archive. It is the same on every operating system;
+// NexusRun runs it with whatever inference engine the computer has, and the
+// model comes from Ollama, pinned by digest.
 //
 // The catalog is one static JSON document plus a detached Ed25519 signature.
 // Nothing about an app is trusted until that signature verifies against a
-// key compiled into this binary (see trust.go): a bundle's SHA-256 proves
+// key compiled into this binary (see sign.go): an archive's SHA-256 proves
 // its bytes are the bytes the catalog names, and the signature proves the
 // catalog came from the publisher. Neither alone is enough.
 package hub
@@ -21,8 +25,9 @@ import (
 	"strings"
 )
 
-// SchemaVersion is the catalog format this client reads.
-const SchemaVersion = 1
+// SchemaVersion is the catalog format this client reads. Version 1 listed
+// per-platform bundles; version 2 lists portable unit sources.
+const SchemaVersion = 2
 
 // MaxCatalogBytes bounds a catalog document.
 const MaxCatalogBytes = 4 << 20
@@ -66,19 +71,29 @@ type App struct {
 
 // Release is one immutable version.
 type Release struct {
-	Version       string      `json:"version"`
-	Status        string      `json:"status"`
-	Published     string      `json:"published,omitempty"` // YYYY-MM-DD
-	Changelog     string      `json:"changelog,omitempty"`
-	RevokedReason string      `json:"revokedReason,omitempty"`
-	UnitRef       string      `json:"unitRef,omitempty"`
-	UnitDigest    string      `json:"unitDigest,omitempty"`
-	Model         *Model      `json:"model,omitempty"`
-	Capabilities  []string    `json:"capabilities"`
-	Secrets       []string    `json:"secrets"`
-	Targets       []Target    `json:"targets,omitempty"`
-	Evaluation    *Evaluation `json:"evaluation,omitempty"`
-	Sample        *Sample     `json:"sample,omitempty"`
+	Version       string     `json:"version"`
+	Status        string     `json:"status"`
+	Published     string     `json:"published,omitempty"` // YYYY-MM-DD
+	Changelog     string     `json:"changelog,omitempty"`
+	RevokedReason string     `json:"revokedReason,omitempty"`
+	UnitRef       string     `json:"unitRef,omitempty"` // name:version from the source's nexus.yaml
+	Source        *AppSource `json:"source,omitempty"`
+	Model         *Model     `json:"model,omitempty"`
+	// RecommendedRAMBytes is the memory a computer should have to run the
+	// model comfortably, measured on a real run.
+	RecommendedRAMBytes int64       `json:"recommendedRamBytes,omitempty"`
+	Capabilities        []string    `json:"capabilities"`
+	Secrets             []string    `json:"secrets"`
+	Evaluation          *Evaluation `json:"evaluation,omitempty"`
+	Sample              *Sample     `json:"sample,omitempty"`
+}
+
+// AppSource is the release's unit source archive: a gzip tar of the unit
+// directory, the same for every operating system.
+type AppSource struct {
+	URL    string `json:"url"`
+	Digest string `json:"digest"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // Sample is a real run of the release, captured from its own output, for
@@ -89,7 +104,7 @@ type Sample struct {
 	Output  string `json:"output"`
 }
 
-// Model identifies the weights a release runs. Hub bundles never carry
+// Model identifies the weights a release runs. Hub apps never carry
 // them: each computer pulls the model with Ollama, and NexusRun refuses
 // weights whose digest differs from Digest.
 type Model struct {
@@ -108,36 +123,18 @@ func (m *Model) PullCommand() string { return "ollama pull " + m.OllamaRef() }
 
 var ollamaSourceRE = regexp.MustCompile(`^ollama:[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// Target is one complete bundle for one platform.
-type Target struct {
-	OS                  string   `json:"os"`
-	Arch                string   `json:"arch"`
-	Accelerator         string   `json:"accelerator"`
-	BundleURL           string   `json:"bundleUrl"`
-	BundleDigest        string   `json:"bundleDigest"`
-	DownloadBytes       int64    `json:"downloadBytes"`
-	RequiredDiskBytes   int64    `json:"requiredDiskBytes"`
-	RecommendedRAMBytes int64    `json:"recommendedRamBytes"`
-	RuntimeID           string   `json:"runtimeId"`
-	RuntimeDigest       string   `json:"runtimeDigest"`
-	Libc                string   `json:"libc,omitempty"`
-	CPUFeatures         []string `json:"cpuFeatures,omitempty"`
-	FleetCompatible     bool     `json:"fleetCompatible"`
-}
-
 // Evaluation is the result of the release's acceptance suite on the
-// target it was built for, copied from a saved `nexus eval` record.
+// publisher's computer, copied from a saved `nexus eval` record. Anyone can
+// run the same suite on their own computer with `nexus hub test`.
 type Evaluation struct {
 	Suite   string `json:"suite"`
 	Passed  int    `json:"passed"`
 	Total   int    `json:"total"`
 	Backend string `json:"backend"`
 	Device  string `json:"device"`
+	Host    string `json:"host,omitempty"` // os/arch it ran on
 	Record  string `json:"record,omitempty"`
 }
-
-// Platform is "os/arch/accelerator".
-func (t Target) Platform() string { return t.OS + "/" + t.Arch + "/" + t.Accelerator }
 
 // Installable reports whether a release may be installed at all.
 func (r Release) Installable() bool {
@@ -217,18 +214,14 @@ var (
 	digestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	dateRE     = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 	secretRE   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	runtimeRE  = regexp.MustCompile(`^[a-z0-9.]+/[A-Za-z0-9._-]+/[a-z]+/[a-z0-9]+/[0-9a-f]{64}$`)
+	unitRefRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}:[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$`)
 )
+
+// MaxSourceBytes bounds a unit source archive, compressed and unpacked.
+const MaxSourceBytes = 16 << 20
 
 // Capabilities a release may declare, shown to the user before install.
 var knownCapabilities = map[string]bool{"network": true, "storage": true}
-
-// Platforms a bundle may target: only what the bundle exporter produces.
-var (
-	knownOS           = map[string]bool{"linux": true}
-	knownArch         = map[string]bool{"amd64": true, "arm64": true}
-	knownAccelerators = map[string]bool{"cpu": true}
-)
 
 func (a App) validate() []string {
 	var errs []string
@@ -317,11 +310,27 @@ func (r Release) validate() []string {
 			add("secret %q must be an UPPER_SNAKE name, never a value", s)
 		}
 	}
-	if r.UnitDigest != "" && !digestRE.MatchString(r.UnitDigest) {
-		add("unitDigest must be sha256:<64 hex>")
+	if r.UnitRef != "" && !unitRefRE.MatchString(r.UnitRef) {
+		add("unitRef must be name:version")
 	}
-	if final && (r.UnitRef == "" || r.UnitDigest == "") {
-		add("unitRef and unitDigest are required")
+	if final && r.UnitRef == "" {
+		add("unitRef is required")
+	}
+	if r.Source != nil {
+		if err := checkDownloadURL(r.Source.URL); err != nil {
+			add("source url: %v", err)
+		}
+		if !digestRE.MatchString(r.Source.Digest) {
+			add("source digest must be sha256:<64 hex>")
+		}
+		if r.Source.Bytes <= 0 || r.Source.Bytes > MaxSourceBytes {
+			add("source bytes must be between 1 and %d", MaxSourceBytes)
+		}
+	} else if final {
+		add("source is required")
+	}
+	if r.RecommendedRAMBytes < 0 || (final && r.RecommendedRAMBytes == 0) {
+		add("recommendedRamBytes must be a measured, positive size")
 	}
 	if r.Model != nil {
 		if r.Model.Name == "" || !licenseRE.MatchString(r.Model.License) {
@@ -339,20 +348,6 @@ func (r Release) validate() []string {
 	} else if final {
 		add("model is required")
 	}
-	if final && len(r.Targets) == 0 {
-		add("at least one target is required")
-	}
-	platforms := map[string]bool{}
-	for _, t := range r.Targets {
-		p := t.Platform()
-		if platforms[p] {
-			add("duplicate target %s", p)
-		}
-		platforms[p] = true
-		for _, e := range t.validate() {
-			add("target %s: %s", p, e)
-		}
-	}
 	if r.Sample != nil {
 		if r.Sample.Command == "" || r.Sample.Output == "" || len(r.Sample.Command)+len(r.Sample.Input)+len(r.Sample.Output) > 8000 {
 			add("sample needs a command and output, together under 8000 characters")
@@ -363,30 +358,6 @@ func (r Release) validate() []string {
 		if e.Suite == "" || e.Total <= 0 || e.Passed < 0 || e.Passed > e.Total || e.Backend == "" || e.Device == "" {
 			add("evaluation needs suite, backend, device and 0 <= passed <= total > 0")
 		}
-	}
-	return errs
-}
-
-func (t Target) validate() []string {
-	var errs []string
-	add := func(f string, v ...any) { errs = append(errs, fmt.Sprintf(f, v...)) }
-	if !knownOS[t.OS] || !knownArch[t.Arch] || !knownAccelerators[t.Accelerator] {
-		add("platform is not one bundles are produced for")
-	}
-	if err := checkBundleURL(t.BundleURL); err != nil {
-		add("bundleUrl: %v", err)
-	}
-	if !digestRE.MatchString(t.BundleDigest) {
-		add("bundleDigest must be sha256:<64 hex>")
-	}
-	if t.DownloadBytes <= 0 || t.RequiredDiskBytes < t.DownloadBytes || t.RecommendedRAMBytes <= 0 {
-		add("downloadBytes, requiredDiskBytes (>= download) and recommendedRamBytes must be measured, positive sizes")
-	}
-	if !runtimeRE.MatchString(t.RuntimeID) {
-		add("runtimeId must be a managed runtime id (engine/version/os/arch/digest)")
-	}
-	if !digestRE.MatchString(t.RuntimeDigest) {
-		add("runtimeDigest must be sha256:<64 hex>")
 	}
 	return errs
 }
@@ -405,16 +376,16 @@ func checkURL(raw string, allowMailto bool) error {
 	return nil
 }
 
-// BundleHosts are the origins official bundles may be downloaded from.
-// The digest is what actually protects the bytes; the allowlist keeps the
-// catalog from pointing installs at arbitrary servers.
-var BundleHosts = map[string]bool{
+// DownloadHosts are the origins official app sources may be downloaded
+// from. The digest is what actually protects the bytes; the allowlist keeps
+// the catalog from pointing installs at arbitrary servers.
+var DownloadHosts = map[string]bool{
 	"github.com":             true,
 	"nexusrun.dev":           true,
 	"downloads.nexusrun.dev": true,
 }
 
-// RedirectHosts are where an allowed bundle host may redirect a download.
+// RedirectHosts are where an allowed download host may redirect.
 var RedirectHosts = map[string]bool{
 	"objects.githubusercontent.com":        true,
 	"release-assets.githubusercontent.com": true,
@@ -423,7 +394,7 @@ var RedirectHosts = map[string]bool{
 // allowHTTP permits plain-HTTP loopback URLs; only tests set it.
 var allowHTTP = false
 
-func checkBundleURL(raw string) error {
+func checkDownloadURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return err
@@ -434,7 +405,7 @@ func checkBundleURL(raw string) error {
 	if u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("%q must be a plain https URL", raw)
 	}
-	if !BundleHosts[u.Hostname()] || u.Port() != "" {
+	if !DownloadHosts[u.Hostname()] || u.Port() != "" {
 		return fmt.Errorf("host %q is not an official download host", u.Host)
 	}
 	return nil
@@ -500,20 +471,6 @@ func (a *App) Release(version string) (*Release, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s has no release %s", a.ID, version)
-}
-
-// Target returns the bundle for a platform.
-func (r *Release) Target(goos, goarch, accel string) (*Target, error) {
-	var have []string
-	for i := range r.Targets {
-		t := &r.Targets[i]
-		if t.OS == goos && t.Arch == goarch && t.Accelerator == accel {
-			return t, nil
-		}
-		have = append(have, t.Platform())
-	}
-	return nil, fmt.Errorf("release %s has no bundle for %s/%s/%s; bundles exist for: %s",
-		r.Version, goos, goarch, accel, strings.Join(have, ", "))
 }
 
 // SplitRef splits "publisher/slug@version".

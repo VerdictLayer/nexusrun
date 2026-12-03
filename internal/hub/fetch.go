@@ -19,7 +19,7 @@ import (
 
 const (
 	// DefaultCatalogURL is the official catalog.
-	DefaultCatalogURL = "https://nexusrun.dev/hub/catalog.v1.json"
+	DefaultCatalogURL = "https://nexusrun.dev/hub/catalog.v2.json"
 	// CatalogEnv overrides the catalog location (a URL or a local file).
 	CatalogEnv = "NEXUSRUN_HUB_CATALOG"
 

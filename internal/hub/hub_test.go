@@ -16,68 +16,49 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/verdictlayer/nexusrun/internal/bundle"
-	"github.com/verdictlayer/nexusrun/internal/runtimepkg"
 )
 
 func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
-const unitDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+const modelDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 
-// fixtureBundle builds a synthetic bundle archive with the same layout and
-// integrity metadata the exporter produces. Its executables are stubs: it
-// exercises verification and installation, not inference.
-func fixtureBundle(t *testing.T, extra map[string]string) (path, runtimeID, runtimeDigest string) {
+// unitYAML is a minimal Hub app source for version v.
+func unitYAML(v, extra string) string {
+	return `apiVersion: nexusrun.dev/v1
+name: log-inspector
+version: ` + v + `
+description: test app
+license: Apache-2.0
+models:
+  - id: main
+    source: ollama:test:1b
+    sha256: ` + strings.TrimPrefix(modelDigest, "sha256:") + `
+entrypoint:
+  type: chat
+  system_prompt: Read the log.
+` + extra
+}
+
+// fixtureSource builds a unit source archive for version v; files override
+// or add entries.
+func fixtureSource(t *testing.T, v string, files map[string]string) string {
 	t.Helper()
-	server, cli := "#!/bin/sh\necho server\n", "#!/bin/sh\necho cli\n"
-	payload := sha256.New()
-	payload.Write([]byte(cli))
-	payload.Write([]byte(server))
-	rm := runtimepkg.Metadata{
-		Schema: runtimepkg.Schema, Engine: "llama.cpp", Version: "b1", UpstreamRevision: "b1",
-		OS: "linux", Arch: "amd64", Accelerator: "cpu", Libc: "glibc>=2.35",
-		Executable: "bin/llama-server", CLIExecutable: "bin/llama-cli", Protocol: "openai-chat/v1",
-		Licenses: []string{"MIT"}, BuildProvenance: "test", PayloadDigest: hex.EncodeToString(payload.Sum(nil)),
-		Files: []runtimepkg.File{
-			{Path: "bin/llama-cli", SHA256: sha([]byte(cli)), Size: int64(len(cli)), Mode: 0o755},
-			{Path: "bin/llama-server", SHA256: sha([]byte(server)), Size: int64(len(server)), Mode: 0o755},
-		},
+	all := map[string]string{"nexus.yaml": unitYAML(v, ""), "evals/suite.yaml": "name: x\n"}
+	for k, val := range files {
+		if val == "" {
+			delete(all, k)
+		} else {
+			all[k] = val
+		}
 	}
-	rmb, _ := json.Marshal(rm)
-	nexus := "#!/bin/sh\necho nexus \"$@\"\n"
-	bm := bundle.Manifest{Schema: bundle.Schema, Unit: "log-inspector:0.1.0", UnitDigest: unitDigest,
-		RuntimeID: rm.ID(), RuntimeDigest: rm.PayloadDigest, Target: "linux/amd64", NexusSHA256: sha([]byte(nexus)),
-		Models: []bundle.Model{{ID: "main", Source: "ollama:test:1b", Digest: "sha256:" + strings.Repeat("2", 64)}}}
-	if extra["-models"] == "none" {
-		bm.Models = nil
-		delete(extra, "-models")
-	}
-	bmb, _ := json.Marshal(bm)
-	files := map[string]string{
-		"bundle.json":              string(bmb),
-		"run":                      "#!/bin/sh\necho launched \"$@\"\n",
-		"bin/nexus":                nexus,
-		"runtime/runtime.json":     string(rmb),
-		"runtime/bin/llama-cli":    cli,
-		"runtime/bin/llama-server": server,
-		"agent/log-inspector.nx":   "not really an OCI layout",
-	}
-	for k, v := range extra {
-		files[k] = v
-	}
-	path = filepath.Join(t.TempDir(), "bundle.tar.gz")
+	path := filepath.Join(t.TempDir(), "app.tar.gz")
 	writeTar(t, path, func(tw *tar.Writer) {
-		for name, body := range files {
-			mode := int64(0o644)
-			if name == "run" || strings.Contains(name, "bin/") {
-				mode = 0o755
-			}
-			tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		for name, body := range all {
+			tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
 			tw.Write([]byte(body))
 		}
 	})
-	return path, rm.ID(), "sha256:" + rm.PayloadDigest
+	return path
 }
 
 func writeTar(t *testing.T, path string, fn func(*tar.Writer)) {
@@ -102,27 +83,31 @@ func fileDigest(t *testing.T, p string) (string, int64) {
 	return "sha256:" + sha(b), int64(len(b))
 }
 
-func testApp(version, bundleURL, digest string, size int64, runtimeID, runtimeDigest string) App {
+func testApp(version, url, digest string, size int64) App {
 	return App{
 		ID: "nexusrun/log-inspector", Name: "Log Inspector", Summary: "Reads a log and points at likely problems.",
 		Categories: []string{"devops"}, Publisher: "nexusrun", License: "Apache-2.0",
 		SourceURL: "https://github.com/verdictlayer/nexusrun",
 		Releases: []Release{{
 			Version: version, Status: StatusPublished, Published: "2026-12-02",
-			UnitRef: "log-inspector:" + version, UnitDigest: unitDigest,
-			Model:        &Model{Name: "test", Source: "ollama:test:1b", Digest: "sha256:" + strings.Repeat("2", 64), License: "Apache-2.0"},
-			Capabilities: []string{}, Secrets: []string{},
-			Targets: []Target{{OS: "linux", Arch: "amd64", Accelerator: "cpu", BundleURL: bundleURL,
-				BundleDigest: digest, DownloadBytes: size, RequiredDiskBytes: size * 4, RecommendedRAMBytes: 1 << 30,
-				RuntimeID: runtimeID, RuntimeDigest: runtimeDigest}},
+			UnitRef:             "log-inspector:" + version,
+			Source:              &AppSource{URL: url, Digest: digest, Bytes: size},
+			Model:               &Model{Name: "test", Source: "ollama:test:1b", Digest: modelDigest, License: "Apache-2.0"},
+			RecommendedRAMBytes: 1 << 30,
+			Capabilities:        []string{}, Secrets: []string{},
 		}},
 	}
 }
 
+const srcURL = "https://nexusrun.dev/hub/src/nexusrun/log-inspector.tar.gz"
+
+func someApp(version string) App {
+	return testApp(version, srcURL, "sha256:"+strings.Repeat("a", 64), 10)
+}
+
 func TestValidateRejectsBadCatalogs(t *testing.T) {
-	good := testApp("0.1.0", "https://github.com/verdictlayer/nexusrun/releases/download/x/b.tar.gz",
-		"sha256:"+strings.Repeat("a", 64), 10, "llama.cpp/b1/linux/amd64/"+strings.Repeat("b", 64), "sha256:"+strings.Repeat("b", 64))
-	c := Catalog{SchemaVersion: 1, Sequence: 1, Apps: []App{good}}
+	good := someApp("0.1.0")
+	c := Catalog{SchemaVersion: SchemaVersion, Sequence: 1, Apps: []App{good}}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("good catalog rejected: %v", err)
 	}
@@ -131,17 +116,21 @@ func TestValidateRejectsBadCatalogs(t *testing.T) {
 		"bad version":       func(c *Catalog) { c.Apps[0].Releases[0].Version = "1.0" },
 		"duplicate version": func(c *Catalog) { c.Apps[0].Releases = append(c.Apps[0].Releases, c.Apps[0].Releases[0]) },
 		"placeholder digest": func(c *Catalog) {
-			c.Apps[0].Releases[0].Targets[0].BundleDigest = "sha256:<64 hex characters>"
+			c.Apps[0].Releases[0].Source.Digest = "sha256:<64 hex characters>"
 		},
-		"zero size":       func(c *Catalog) { c.Apps[0].Releases[0].Targets[0].DownloadBytes = 0 },
-		"foreign host":    func(c *Catalog) { c.Apps[0].Releases[0].Targets[0].BundleURL = "https://evil.example/b.tar.gz" },
-		"http":            func(c *Catalog) { c.Apps[0].Releases[0].Targets[0].BundleURL = "http://github.com/b.tar.gz" },
+		"zero size":       func(c *Catalog) { c.Apps[0].Releases[0].Source.Bytes = 0 },
+		"huge source":     func(c *Catalog) { c.Apps[0].Releases[0].Source.Bytes = MaxSourceBytes + 1 },
+		"foreign host":    func(c *Catalog) { c.Apps[0].Releases[0].Source.URL = "https://evil.example/b.tar.gz" },
+		"http":            func(c *Catalog) { c.Apps[0].Releases[0].Source.URL = "http://nexusrun.dev/b.tar.gz" },
+		"no source":       func(c *Catalog) { c.Apps[0].Releases[0].Source = nil },
+		"no unit":         func(c *Catalog) { c.Apps[0].Releases[0].UnitRef = "" },
+		"no memory":       func(c *Catalog) { c.Apps[0].Releases[0].RecommendedRAMBytes = 0 },
+		"weights model":   func(c *Catalog) { c.Apps[0].Releases[0].Model.Source = "hf:org/repo/model.gguf" },
 		"draft":           func(c *Catalog) { c.Apps[0].Releases[0].Status = StatusDraft },
 		"secret value":    func(c *Catalog) { c.Apps[0].Releases[0].Secrets = []string{"sk-abc123"} },
 		"publisher":       func(c *Catalog) { c.Apps[0].Publisher = "someone" },
-		"schema":          func(c *Catalog) { c.SchemaVersion = 2 },
+		"schema v1":       func(c *Catalog) { c.SchemaVersion = 1 },
 		"unknown cap":     func(c *Catalog) { c.Apps[0].Releases[0].Capabilities = []string{"root"} },
-		"windows target":  func(c *Catalog) { c.Apps[0].Releases[0].Targets[0].OS = "windows" },
 		"missing secrets": func(c *Catalog) { c.Apps[0].Releases[0].Secrets = nil },
 	}
 	for name, mutate := range cases {
@@ -155,7 +144,7 @@ func TestValidateRejectsBadCatalogs(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Parse([]byte(`{"schemaVersion":1,"sequence":1,"apps":[],"extra":1}`)); err == nil {
+	if _, err := Parse([]byte(`{"schemaVersion":2,"sequence":1,"apps":[],"extra":1}`)); err == nil {
 		t.Fatal("unknown field accepted")
 	}
 }
@@ -183,7 +172,7 @@ func signedCatalog(t *testing.T, dir string, priv ed25519.PrivateKey, c Catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, "catalog.v1.json")
+	p := filepath.Join(dir, "catalog.v2.json")
 	os.WriteFile(p, b, 0o644)
 	os.WriteFile(p+".sig", sig, 0o644)
 	return p
@@ -200,12 +189,11 @@ func TestCatalogSignatureAndRollback(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	home, dir := t.TempDir(), t.TempDir()
-	app := testApp("0.1.0", "https://github.com/verdictlayer/nexusrun/releases/download/x/b.tar.gz",
-		"sha256:"+strings.Repeat("a", 64), 10, "llama.cpp/b1/linux/amd64/"+strings.Repeat("b", 64), "sha256:"+strings.Repeat("b", 64))
+	app := someApp("0.1.0")
 	ctx := context.Background()
 
 	t.Setenv(TrustedKeysEnv, "")
-	p := signedCatalog(t, dir, priv, Catalog{SchemaVersion: 1, Sequence: 5, Apps: []App{app}})
+	p := signedCatalog(t, dir, priv, Catalog{SchemaVersion: SchemaVersion, Sequence: 5, Apps: []App{app}})
 	if _, err := (Source{Home: home, Location: p}).Load(ctx); err == nil || !strings.Contains(err.Error(), "not signed by a key this build trusts") {
 		t.Fatalf("untrusted key: %v", err)
 	}
@@ -228,12 +216,12 @@ func TestCatalogSignatureAndRollback(t *testing.T) {
 		t.Fatalf("tampered: %v", err)
 	}
 	// An unknown key is refused.
-	signedCatalog(t, dir, other, Catalog{SchemaVersion: 1, Sequence: 6, Apps: []App{app}})
+	signedCatalog(t, dir, other, Catalog{SchemaVersion: SchemaVersion, Sequence: 6, Apps: []App{app}})
 	if _, err := (Source{Home: home, Location: p}).Load(ctx); err == nil || !strings.Contains(err.Error(), "not signed by a key") {
 		t.Fatalf("unknown key: %v", err)
 	}
 	// An older, validly signed catalog is a rollback.
-	signedCatalog(t, dir, priv, Catalog{SchemaVersion: 1, Sequence: 4, Apps: []App{app}})
+	signedCatalog(t, dir, priv, Catalog{SchemaVersion: SchemaVersion, Sequence: 4, Apps: []App{app}})
 	if _, err := (Source{Home: home, Location: p}).Load(ctx); err == nil || !strings.Contains(err.Error(), "rollback") {
 		t.Fatalf("rollback: %v", err)
 	}
@@ -250,11 +238,11 @@ func TestCatalogOverHTTPWithETag(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	trustKey(t, pub)
 	dir := t.TempDir()
-	p := signedCatalog(t, dir, priv, Catalog{SchemaVersion: 1, Sequence: 1, Apps: []App{}})
+	p := signedCatalog(t, dir, priv, Catalog{SchemaVersion: SchemaVersion, Sequence: 1, Apps: []App{}})
 	var mu sync.Mutex
 	hits304 := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/catalog.v1.json" && r.Header.Get("If-None-Match") == `"v1"` {
+		if r.URL.Path == "/catalog.v2.json" && r.Header.Get("If-None-Match") == `"v1"` {
 			mu.Lock()
 			hits304++
 			mu.Unlock()
@@ -266,7 +254,7 @@ func TestCatalogOverHTTPWithETag(t *testing.T) {
 	}))
 	defer srv.Close()
 	home := t.TempDir()
-	src := Source{Home: home, Location: srv.URL + "/catalog.v1.json"}
+	src := Source{Home: home, Location: srv.URL + "/catalog.v2.json"}
 	if _, err := src.Load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -331,20 +319,17 @@ func TestExtractRejectsHostileArchives(t *testing.T) {
 func TestInstallFromFileUpdateAndRemove(t *testing.T) {
 	home := t.TempDir()
 	ctx := context.Background()
-	b1, rid, rdig := fixtureBundle(t, nil)
-	d1, n1 := fileDigest(t, b1)
-	app := testApp("0.1.0", "https://github.com/verdictlayer/nexusrun/releases/download/x/b.tar.gz", d1, n1, rid, rdig)
+	s1 := fixtureSource(t, "0.1.0", nil)
+	d1, n1 := fileDigest(t, s1)
+	app := testApp("0.1.0", srcURL, d1, n1)
 	in := &Installer{Home: home, CheckModel: haveModel}
-	rq := Request{App: &app, Release: &app.Releases[0], Target: &app.Releases[0].Targets[0], From: b1}
+	rq := Request{App: &app, Release: &app.Releases[0], From: s1}
 
 	rec, changed, err := in.Install(ctx, rq)
-	if err != nil || !changed {
+	if err != nil || !changed || !rec.Current() {
 		t.Fatalf("install: %v", err)
 	}
-	if _, err := os.Stat(rec.Launcher()); err != nil {
-		t.Fatal(err)
-	}
-	if info, _ := os.Stat(filepath.Join(rec.Dir, "bin", "nexus")); info.Mode().Perm()&0o222 != 0 {
+	if info, _ := os.Stat(filepath.Join(rec.Dir, "nexus.yaml")); info.Mode().Perm()&0o222 != 0 {
 		t.Fatalf("release file left writable: %v", info.Mode())
 	}
 	// Exact reinstall is a no-op.
@@ -353,7 +338,7 @@ func TestInstallFromFileUpdateAndRemove(t *testing.T) {
 	}
 	// ...but a corrupt copy of the same version is still reported.
 	short := filepath.Join(t.TempDir(), "short.tar.gz")
-	full, _ := os.ReadFile(b1)
+	full, _ := os.ReadFile(s1)
 	os.WriteFile(short, full[:len(full)/2], 0o644)
 	bad := rq
 	bad.From = short
@@ -362,28 +347,28 @@ func TestInstallFromFileUpdateAndRemove(t *testing.T) {
 	}
 
 	// A failed update must leave the active version alone.
+	s2 := fixtureSource(t, "0.2.0", nil)
+	d2, n2 := fileDigest(t, s2)
 	tampered := filepath.Join(t.TempDir(), "t.tar.gz")
-	raw, _ := os.ReadFile(b1)
+	raw, _ := os.ReadFile(s2)
 	raw[len(raw)/2] ^= 0xff
 	os.WriteFile(tampered, raw, 0o644)
-	app2 := testApp("0.2.0", app.Releases[0].Targets[0].BundleURL, d1, n1, rid, rdig)
-	if _, _, err := in.Install(ctx, Request{App: &app2, Release: &app2.Releases[0], Target: &app2.Releases[0].Targets[0], From: tampered}); err == nil {
-		t.Fatal("tampered bundle accepted")
+	app2 := testApp("0.2.0", srcURL, d2, n2)
+	if _, _, err := in.Install(ctx, Request{App: &app2, Release: &app2.Releases[0], From: tampered}); err == nil {
+		t.Fatal("tampered source accepted")
 	}
 	if cur, _ := Get(home, app.ID); cur == nil || cur.Version != "0.1.0" {
 		t.Fatalf("active version changed after failure: %+v", cur)
 	}
 
-	// A bundle whose contents do not match the catalog's unit digest.
-	other := app2
-	other.Releases = []Release{app2.Releases[0]}
-	other.Releases[0].UnitDigest = "sha256:" + strings.Repeat("9", 64)
-	if _, _, err := in.Install(ctx, Request{App: &other, Release: &other.Releases[0], Target: &other.Releases[0].Targets[0], From: b1}); err == nil || !strings.Contains(err.Error(), "does not match the signed catalog") {
+	// A source whose unit is not the one the catalog names.
+	wrong := testApp("0.2.0", srcURL, d1, n1)
+	if _, _, err := in.Install(ctx, Request{App: &wrong, Release: &wrong.Releases[0], From: s1}); err == nil || !strings.Contains(err.Error(), "does not match the signed catalog") {
 		t.Fatalf("mismatched unit: %v", err)
 	}
 
 	// A good update switches and removes the old version.
-	rec2, changed, err := in.Install(ctx, Request{App: &app2, Release: &app2.Releases[0], Target: &app2.Releases[0].Targets[0], From: b1})
+	rec2, changed, err := in.Install(ctx, Request{App: &app2, Release: &app2.Releases[0], From: s2})
 	if err != nil || !changed || rec2.Version != "0.2.0" {
 		t.Fatalf("update: %v", err)
 	}
@@ -392,10 +377,10 @@ func TestInstallFromFileUpdateAndRemove(t *testing.T) {
 	}
 
 	// Same version, different digest: refused.
-	b3, _, _ := fixtureBundle(t, map[string]string{"extra.txt": "x"})
-	d3, n3 := fileDigest(t, b3)
-	app3 := testApp("0.2.0", app.Releases[0].Targets[0].BundleURL, d3, n3, rid, rdig)
-	if _, _, err := in.Install(ctx, Request{App: &app3, Release: &app3.Releases[0], Target: &app3.Releases[0].Targets[0], From: b3}); err == nil || !strings.Contains(err.Error(), "must never change") {
+	s3 := fixtureSource(t, "0.2.0", map[string]string{"README.md": "x"})
+	d3, n3 := fileDigest(t, s3)
+	app3 := testApp("0.2.0", srcURL, d3, n3)
+	if _, _, err := in.Install(ctx, Request{App: &app3, Release: &app3.Releases[0], From: s3}); err == nil || !strings.Contains(err.Error(), "must never change") {
 		t.Fatalf("changed digest: %v", err)
 	}
 
@@ -411,12 +396,37 @@ func TestInstallFromFileUpdateAndRemove(t *testing.T) {
 	}
 }
 
+// An install made by NexusRun v0.2.0 (a bundle, no source) is replaced by
+// the same version's source rather than reported as installed.
+func TestOlderBundleInstallIsReplaced(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(appDir(home, "nexusrun/log-inspector"), "0.1.0")
+	os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
+	os.WriteFile(filepath.Join(dir, "bin", "nexus"), []byte("x"), 0o555)
+	writeJSON(filepath.Join(filepath.Dir(dir), "installed.json"), map[string]any{
+		"id": "nexusrun/log-inspector", "version": "0.1.0", "bundleDigest": "sha256:" + strings.Repeat("3", 64), "dir": dir})
+	old, err := Get(home, "nexusrun/log-inspector")
+	if err != nil || old == nil || old.Current() {
+		t.Fatalf("old record: %+v %v", old, err)
+	}
+	src := fixtureSource(t, "0.1.0", nil)
+	d, n := fileDigest(t, src)
+	app := testApp("0.1.0", srcURL, d, n)
+	rec, changed, err := (&Installer{Home: home, CheckModel: haveModel}).Install(context.Background(), Request{App: &app, Release: &app.Releases[0], From: src})
+	if err != nil || !changed || !rec.Current() {
+		t.Fatalf("replace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bin")); !os.IsNotExist(err) {
+		t.Fatal("old bundle files left behind")
+	}
+}
+
 func TestInstallDownloadChecksSizeDigestAndRedirects(t *testing.T) {
 	allowHTTP = true
 	defer func() { allowHTTP = false }()
-	b1, rid, rdig := fixtureBundle(t, nil)
-	d1, n1 := fileDigest(t, b1)
-	raw, _ := os.ReadFile(b1)
+	s1 := fixtureSource(t, "0.1.0", nil)
+	d1, n1 := fileDigest(t, s1)
+	raw, _ := os.ReadFile(s1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/good.tar.gz":
@@ -430,8 +440,8 @@ func TestInstallDownloadChecksSizeDigestAndRedirects(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 	try := func(name string) error {
-		app := testApp("0.1.0", srv.URL+"/"+name, d1, n1, rid, rdig)
-		_, _, err := (&Installer{Home: t.TempDir(), CheckModel: haveModel}).Install(ctx, Request{App: &app, Release: &app.Releases[0], Target: &app.Releases[0].Targets[0]})
+		app := testApp("0.1.0", srv.URL+"/"+name, d1, n1)
+		_, _, err := (&Installer{Home: t.TempDir(), CheckModel: haveModel}).Install(ctx, Request{App: &app, Release: &app.Releases[0]})
 		return err
 	}
 	if err := try("good.tar.gz"); err != nil {
@@ -460,31 +470,41 @@ func TestConcurrentInstallIsRefused(t *testing.T) {
 // haveModel stands in for a computer that has already pulled the model.
 func haveModel(*Model) error { return nil }
 
-func TestInstallNeedsTheModelAndNoWeights(t *testing.T) {
-	ctx := context.Background()
-	b, rid, rdig := fixtureBundle(t, nil)
-	d, n := fileDigest(t, b)
-	app := testApp("0.1.0", "https://github.com/verdictlayer/nexusrun/releases/download/x/b.tar.gz", d, n, rid, rdig)
-	rq := Request{App: &app, Release: &app.Releases[0], Target: &app.Releases[0].Targets[0], From: b}
-
+func TestInstallNeedsTheModel(t *testing.T) {
+	src := fixtureSource(t, "0.1.0", nil)
+	d, n := fileDigest(t, src)
+	app := testApp("0.1.0", srcURL, d, n)
 	t.Setenv("OLLAMA_MODELS", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	_, _, err := (&Installer{Home: t.TempDir()}).Install(ctx, rq)
+	_, _, err := (&Installer{Home: t.TempDir()}).Install(context.Background(), Request{App: &app, Release: &app.Releases[0], From: src})
 	if err == nil || !strings.Contains(err.Error(), "ollama pull test:1b") {
 		t.Fatalf("missing model: %v", err)
 	}
+}
 
-	heavy, rid, rdig := fixtureBundle(t, map[string]string{"-models": "none"})
-	d, n = fileDigest(t, heavy)
-	app = testApp("0.1.0", "https://github.com/verdictlayer/nexusrun/releases/download/x/b.tar.gz", d, n, rid, rdig)
-	rq = Request{App: &app, Release: &app.Releases[0], Target: &app.Releases[0].Targets[0], From: heavy}
-	_, _, err = (&Installer{Home: t.TempDir(), CheckModel: haveModel}).Install(ctx, rq)
-	if err == nil || !strings.Contains(err.Error(), "carries its own model weights") {
-		t.Fatalf("bundle with weights: %v", err)
+func TestCheckSourceRefusesWhatHubAppsMayNotDo(t *testing.T) {
+	cases := map[string]string{
+		"other model": strings.Replace(unitYAML("0.1.0", ""), "ollama:test:1b", "ollama:other:1b", 1),
+		"no pin":      strings.Replace(unitYAML("0.1.0", ""), "    sha256: "+strings.TrimPrefix(modelDigest, "sha256:")+"\n", "", 1),
+		"weights":     strings.Replace(unitYAML("0.1.0", ""), "ollama:test:1b", "./model.gguf", 1),
+		"script":      strings.Replace(unitYAML("0.1.0", ""), "type: chat", "type: script\n  command: [./run.sh]", 1),
+		"secrets":     unitYAML("0.1.0", "secrets:\n  - name: API_KEY\n"),
 	}
-
-	app.Releases[0].Model.Source = "hf:org/repo/model.gguf"
-	if err := (&Catalog{SchemaVersion: 1, Sequence: 1, Apps: []App{app}}).Validate(); err == nil || !strings.Contains(err.Error(), "never carry model weights") {
-		t.Fatalf("non-Ollama model accepted: %v", err)
+	for name, yaml := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			os.WriteFile(filepath.Join(dir, "nexus.yaml"), []byte(yaml), 0o644)
+			os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755)
+			app := someApp("0.1.0")
+			if err := CheckSource(dir, &app.Releases[0]); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nexus.yaml"), []byte(unitYAML("0.1.0", "")), 0o644)
+	app := someApp("0.1.0")
+	if err := CheckSource(dir, &app.Releases[0]); err != nil {
+		t.Fatalf("good source: %v", err)
 	}
 }

@@ -2,9 +2,10 @@
 //
 //	go run ./scripts/hub-catalog keygen -o /secure/path/hub-signing.key
 //	go run ./scripts/hub-catalog validate hub/apps
-//	go run ./scripts/hub-catalog measure dist/log-inspector-linux-amd64.tar.gz
-//	go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v1.json
-//	go run ./scripts/hub-catalog sign -key /secure/path/hub-signing.key dist/hub/catalog.v1.json
+//	go run ./scripts/hub-catalog pack -url https://nexusrun.dev/hub/src/log-inspector-0.1.0.tar.gz \
+//	    -o dist/log-inspector-0.1.0.tar.gz examples/hub/log-inspector
+//	go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v2.json
+//	go run ./scripts/hub-catalog sign -key /secure/path/hub-signing.key dist/hub/catalog.v2.json
 //
 // The signing key is a base64 Ed25519 seed. Keep it out of this repository;
 // in CI pass it through an environment variable with -key-env.
@@ -22,16 +23,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/verdictlayer/nexusrun/internal/bundle"
 	"github.com/verdictlayer/nexusrun/internal/hub"
-	"github.com/verdictlayer/nexusrun/internal/runtimepkg"
+	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
 
@@ -49,8 +48,8 @@ func main() {
 		err = build(os.Args[2:])
 	case "sign":
 		err = sign(os.Args[2:])
-	case "measure":
-		err = measure(os.Args[2:])
+	case "pack":
+		err = pack(os.Args[2:])
 	default:
 		usage()
 	}
@@ -61,7 +60,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: hub-catalog keygen|validate|build|sign|measure ...")
+	fmt.Fprintln(os.Stderr, "usage: hub-catalog keygen|validate|build|sign|pack ...")
 	os.Exit(2)
 }
 
@@ -232,11 +231,8 @@ func checkImmutable(prevPath string, next *hub.Catalog) error {
 			if err != nil {
 				return fmt.Errorf("%s@%s was published and cannot be dropped; mark it revoked instead", pa.ID, pr.Version)
 			}
-			for _, pt := range pr.Targets {
-				nt, err := nr.Target(pt.OS, pt.Arch, pt.Accelerator)
-				if err != nil || nt.BundleDigest != pt.BundleDigest || nr.UnitDigest != pr.UnitDigest {
-					return fmt.Errorf("%s@%s %s changed its bundle; published versions are immutable, publish a new version", pa.ID, pr.Version, pt.Platform())
-				}
+			if pr.Source != nil && (nr.Source == nil || nr.Source.Digest != pr.Source.Digest || nr.UnitRef != pr.UnitRef) {
+				return fmt.Errorf("%s@%s changed its source; published versions are immutable, publish a new version", pa.ID, pr.Version)
 			}
 		}
 	}
@@ -290,91 +286,132 @@ func sign(args []string) error {
 	return nil
 }
 
-// measure prints the target fields for a real bundle archive: its digest
-// and size, and what bundle.json inside it says about the unit and runtime.
-func measure(args []string) error {
-	if len(args) != 1 {
-		return errors.New("usage: measure <bundle.tar.gz>")
+// pack writes a unit directory as a reproducible source archive (sorted
+// entries, fixed times and owners), checks it the way `nexus hub install`
+// will, and prints the release fields to copy into the app's metadata.
+func pack(args []string) error {
+	fs := flag.NewFlagSet("pack", flag.ExitOnError)
+	out := fs.String("o", "", "archive to write")
+	url := fs.String("url", "", "https URL the archive will be served from")
+	fs.Parse(args)
+	if *out == "" || *url == "" || fs.NArg() != 1 {
+		return errors.New("usage: pack -url <https URL> -o <archive.tar.gz> <unit dir>")
 	}
-	f, err := os.Open(args[0])
+	dir := fs.Arg(0)
+	m, err := manifest.Load(dir)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	h := sha256.New()
-	size, err := io.Copy(h, f)
-	if err != nil {
-		return err
+	if len(m.Models) != 1 {
+		return fmt.Errorf("a Hub app declares exactly one model; %s declares %d", m.Ref(), len(m.Models))
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
+	mod := m.Models[0]
+	if !strings.HasPrefix(mod.Source, "ollama:") || mod.SHA256 == "" {
+		return errors.New("a Hub app's model is an ollama: source pinned with sha256; Hub apps never carry weights")
 	}
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
+	digest := mod.SHA256
+	if !strings.HasPrefix(digest, "sha256:") {
+		digest = "sha256:" + digest
 	}
-	tr := tar.NewReader(gz)
-	var extracted, agentBytes int64
-	var bm bundle.Manifest
-	var rm runtimepkg.Metadata
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
+	var files []string
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		name := strings.TrimPrefix(hdr.Name, "./")
-		if hdr.Typeflag == tar.TypeReg {
-			extracted += hdr.Size
-			if strings.HasPrefix(name, "agent/") {
-				agentBytes += hdr.Size
-			}
+		rel, _ := filepath.Rel(dir, p)
+		if rel == "." {
+			return nil
 		}
-		switch name {
-		case "bundle.json":
-			if err := json.NewDecoder(tr).Decode(&bm); err != nil {
-				return err
+		if strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
 			}
-		case "runtime/runtime.json":
-			if err := json.NewDecoder(tr).Decode(&rm); err != nil {
-				return err
-			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 || !(d.IsDir() || d.Type().IsRegular()) {
+			return fmt.Errorf("%s is a link or special file; a source archive holds only files and folders", rel)
+		}
+		if !d.IsDir() {
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Strings(files)
+	f, err := os.OpenFile(*out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	gz, _ := gzip.NewWriterLevel(f, gzip.BestCompression)
+	tw := tar.NewWriter(gz)
+	epoch := time.Unix(0, 0).UTC()
+	dirs := map[string]bool{}
+	for _, name := range files {
+		for d := filepath.ToSlash(filepath.Dir(name)); d != "." && !dirs[d]; d = filepath.ToSlash(filepath.Dir(d)) {
+			dirs[d] = true
 		}
 	}
-	parts := strings.SplitN(bm.Target, "/", 2)
-	if bm.Schema != bundle.Schema || len(parts) != 2 {
-		return errors.New("not a NexusRun deployment bundle")
+	var dirList []string
+	for d := range dirs {
+		dirList = append(dirList, d)
 	}
-	if len(bm.Models) != 1 {
-		return errors.New("Hub bundles carry no model weights: build the unit from a pinned ollama: source without --seal")
+	sort.Strings(dirList)
+	for _, d := range dirList {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d + "/", Mode: 0o755, ModTime: epoch, Format: tar.FormatUSTAR}); err != nil {
+			return err
+		}
 	}
-	// On first run the launcher imports the agent into the bundle's state
-	// directory (units/ and blobs/), so the agent's layers are stored twice
-	// more beside the extracted bundle. The model stays in Ollama's store and
-	// is counted separately. Confirm with du -sb on the installed app after a
-	// real run before publishing.
-	model := hub.Model{Source: bm.Models[0].Source, Digest: bm.Models[0].Digest}
-	if m, err := store.ResolvePinnedOllama(model.OllamaRef(), model.Digest); err == nil {
-		model.Bytes = m.Size
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(data)), ModTime: epoch, Format: tar.FormatUSTAR}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(*out)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	rel := hub.Release{
+		UnitRef: m.Ref(),
+		Source:  &hub.AppSource{URL: *url, Digest: "sha256:" + hex.EncodeToString(sum[:]), Bytes: int64(len(data))},
+		Model:   &hub.Model{Source: mod.Source, Digest: digest},
+	}
+	// Check the archive exactly as a client will.
+	tmp, err := os.MkdirTemp("", "hub-pack-check-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := hub.Extract(*out, tmp, hub.MaxSourceBytes); err != nil {
+		return err
+	}
+	if err := hub.CheckSource(tmp, &rel); err != nil {
+		return err
+	}
+	if rm, err := store.ResolvePinnedOllama(rel.Model.OllamaRef(), digest); err == nil {
+		rel.Model.Bytes = rm.Size
 	} else {
-		fmt.Fprintf(os.Stderr, "model size unknown (%v); pull it and measure again\n", err)
-	}
-	out := map[string]any{
-		"model":      model,
-		"unitRef":    bm.Unit,
-		"unitDigest": bm.UnitDigest,
-		"target": hub.Target{
-			OS: parts[0], Arch: parts[1], Accelerator: rm.Accelerator,
-			BundleDigest: "sha256:" + hex.EncodeToString(h.Sum(nil)), DownloadBytes: size,
-			RequiredDiskBytes: extracted + 2*agentBytes,
-			RuntimeID:         bm.RuntimeID, RuntimeDigest: "sha256:" + strings.TrimPrefix(bm.RuntimeDigest, "sha256:"),
-			Libc: rm.Libc, CPUFeatures: rm.CPUFeatures,
-		},
-		"extractedBytes": extracted,
+		fmt.Fprintf(os.Stderr, "model size unknown (%v); pull it and pack again\n", err)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	return enc.Encode(out)
+	return enc.Encode(map[string]any{"unitRef": rel.UnitRef, "source": rel.Source, "model": rel.Model, "files": files})
 }

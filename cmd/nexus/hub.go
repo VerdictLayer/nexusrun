@@ -2,9 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"runtime"
+	"os/exec"
 	"strings"
 	"text/tabwriter"
 
@@ -15,18 +16,16 @@ import (
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
 
-// hubAccelerator is the only accelerator Hub bundles are produced for.
-const hubAccelerator = "cpu"
-
 func newHubCmd() *cobra.Command {
 	var catalog string
 	var offline bool
 	cmd := &cobra.Command{
 		Use:   "hub",
-		Short: "Find, install and run complete applications from the NexusRun Hub",
-		Long: `The Hub lists complete applications: an agent, its model weights, a pinned
-inference runtime and a launcher in one bundle. The catalog is signed, and every
-bundle is checked against it before anything is unpacked or run. No account is
+		Short: "Find, install, test and run applications from the NexusRun Hub",
+		Long: `The Hub lists ready-made applications. Each one is a unit source: a nexus.yaml
+with its prompts and acceptance tests, the same on every operating system. Its
+model comes from Ollama, pinned by digest. The catalog is signed, and every
+source is checked against it before anything is unpacked or run. No account is
 needed.`,
 	}
 	cmd.PersistentFlags().StringVar(&catalog, "catalog", "", "catalog URL or file (default: the official catalog, or $"+hub.CatalogEnv+")")
@@ -53,6 +52,7 @@ needed.`,
 		newHubListCmd(),
 		newHubRemoveCmd(),
 		newHubRunCmd(),
+		newHubTestCmd(),
 	)
 	return cmd
 }
@@ -84,10 +84,10 @@ func newHubSearchCmd(load hubLoader) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tVERSION\tTHIS COMPUTER\tSUMMARY")
+			fmt.Fprintln(tw, "ID\tVERSION\tMODEL\tSUMMARY")
 			for _, a := range apps {
 				r := a.Latest()
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", a.ID, r.Version, hostFit(r), a.Summary)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", a.ID, r.Version, modelState(r), a.Summary)
 			}
 			return tw.Flush()
 		},
@@ -97,12 +97,15 @@ func newHubSearchCmd(load hubLoader) *cobra.Command {
 	return cmd
 }
 
-// hostFit says whether a release has a bundle for this computer.
-func hostFit(r *hub.Release) string {
-	if _, err := r.Target(runtime.GOOS, runtime.GOARCH, hubAccelerator); err != nil {
-		return "no bundle"
+// modelState says whether this computer already has a release's model.
+func modelState(r *hub.Release) string {
+	if r.Model == nil {
+		return ""
 	}
-	return "bundle available"
+	if hub.LocalModel(r.Model) != nil {
+		return "needs: " + r.Model.PullCommand()
+	}
+	return r.Model.OllamaRef() + " ready"
 }
 
 func newHubInfoCmd(load hubLoader) *cobra.Command {
@@ -150,12 +153,10 @@ func newHubInfoCmd(load hubLoader) *cobra.Command {
 				}
 				fmt.Println(line)
 			}
-			if rec, _ := hub.Get(home, a.ID); rec != nil {
-				fmt.Printf("\nInstalled: %s  (run it with `%s hub run %s -- --help`)\n", rec.Version, binName, a.ID)
-			} else if r := a.Latest(); r != nil {
-				if _, err := r.Target(runtime.GOOS, runtime.GOARCH, hubAccelerator); err == nil {
-					fmt.Printf("\nInstall:   %s hub install %s\n", binName, a.ID)
-				}
+			if rec, _ := hub.Get(home, a.ID); rec != nil && rec.Current() {
+				fmt.Printf("\nInstalled: %s in %s\n", rec.Version, rec.Dir)
+			} else if a.Latest() != nil {
+				fmt.Printf("\nInstall:   %s hub install %s\n", binName, a.ID)
 			}
 			return nil
 		},
@@ -177,17 +178,17 @@ func printRelease(r *hub.Release) {
 		fmt.Printf("Model:      %s, license %s\n", r.Model.Name, r.Model.License)
 		fmt.Printf("            get it with: %s%s\n", r.Model.PullCommand(), modelSize(r.Model))
 	}
+	if r.RecommendedRAMBytes > 0 {
+		fmt.Printf("Memory:     %s recommended\n", hub.Human(r.RecommendedRAMBytes))
+	}
 	fmt.Printf("Needs:      %s\n", permissions(r))
 	if r.Evaluation != nil {
 		e := r.Evaluation
-		fmt.Printf("Tests:      %d/%d cases of %q passed on %s/%s\n", e.Passed, e.Total, e.Suite, e.Backend, e.Device)
-	}
-	for _, t := range r.Targets {
-		fmt.Printf("Bundle:     %s  download %s, disk %s, memory %s recommended\n",
-			t.Platform(), hub.Human(t.DownloadBytes), hub.Human(t.RequiredDiskBytes), hub.Human(t.RecommendedRAMBytes))
-		if len(t.CPUFeatures) > 0 || t.Libc != "" {
-			fmt.Printf("            CPU features %s; %s\n", strings.Join(t.CPUFeatures, ", "), t.Libc)
+		host := ""
+		if e.Host != "" {
+			host = " on " + e.Host
 		}
+		fmt.Printf("Tests:      %d/%d cases of %q passed with %s/%s%s (run them here with `%s hub test`)\n", e.Passed, e.Total, e.Suite, e.Backend, e.Device, host, binName)
 	}
 	if r.Changelog != "" {
 		fmt.Printf("Changes:    %s\n", r.Changelog)
@@ -197,7 +198,7 @@ func printRelease(r *hub.Release) {
 func permissions(r *hub.Release) string {
 	var parts []string
 	if len(r.Capabilities) == 0 {
-		parts = append(parts, "no tools; reads only the input you give it and connects only to its own inference engine on this computer")
+		parts = append(parts, "no tools; reads only the input you give it and runs on this computer's own inference engine")
 	} else {
 		parts = append(parts, "access: "+strings.Join(r.Capabilities, ", "))
 	}
@@ -212,16 +213,18 @@ func newHubInstallCmd(load hubLoader) *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "install <publisher/app>[@version]",
-		Short: "Download, verify and install an application bundle",
-		Long: `Install resolves the app to an exact version and bundle digest from the signed
-catalog, checks this computer against its requirements, downloads the bundle
-(or reads it from --from), verifies it, and only then makes it active. A failed
-or interrupted install leaves any previously installed version untouched.
+		Short: "Download, verify and install an application",
+		Long: `Install resolves the app to an exact version and source digest from the signed
+catalog, checks that the model it pins is in Ollama on this computer, downloads
+the source (or reads it from --from), verifies it, and only then makes it
+active. A failed or interrupted install leaves any previously installed version
+untouched.
 
-For a computer without internet access, copy the bundle and the catalog files
-(catalog.v1.json and catalog.v1.json.sig) to it and run:
+For a computer without internet access, pull the model there, copy the source
+archive and the catalog files (catalog.v2.json and catalog.v2.json.sig) to it,
+and run:
 
-  nexus hub install --catalog ./catalog.v1.json --from ./bundle.tar.gz publisher/app`,
+  nexus hub install --catalog ./catalog.v2.json --from ./app.tar.gz publisher/app`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, home, err := load(cmd)
@@ -232,7 +235,7 @@ For a computer without internet access, copy the bundle and the catalog files
 			return hubInstall(cmd, l, home, id, version, from, yes)
 		},
 	}
-	cmd.Flags().StringVar(&from, "from", "", "install from a bundle file already on this computer")
+	cmd.Flags().StringVar(&from, "from", "", "install from a source archive already on this computer")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "accept the permissions the app declares")
 	return cmd
 }
@@ -253,27 +256,17 @@ func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from strin
 		}
 		return fmt.Errorf("%s", msg)
 	}
-	t, err := r.Target(runtime.GOOS, runtime.GOARCH, hubAccelerator)
-	if err != nil {
-		return err
+	if r.Source == nil || r.Model == nil {
+		return fmt.Errorf("%s@%s has no source or model in the catalog", a.ID, r.Version)
 	}
-	hw := hardware.Detect()
-	if missing := missingFeatures(hw.CPUFeatures, t.CPUFeatures); len(missing) > 0 {
-		return fmt.Errorf("this CPU lacks %s, which the %s bundle's runtime needs; it would stop with \"Illegal instruction\"", strings.Join(missing, ", "), t.Platform())
-	}
-	fmt.Printf("%s %s for %s\n", a.Name, r.Version, t.Platform())
-	fmt.Printf("  License:    %s", a.License)
-	if r.Model != nil {
-		fmt.Printf("; model %s (%s)", r.Model.Name, r.Model.License)
-	}
-	fmt.Printf("\n  Download:   %s   Disk: %s   Memory: %s recommended\n", hub.Human(t.DownloadBytes), hub.Human(t.RequiredDiskBytes), hub.Human(t.RecommendedRAMBytes))
-	if r.Model != nil {
-		fmt.Printf("  Model:      %s from Ollama%s\n", r.Model.OllamaRef(), modelSize(r.Model))
-	}
-	fmt.Printf("  Digest:     %s\n", t.BundleDigest)
+	fmt.Printf("%s %s\n", a.Name, r.Version)
+	fmt.Printf("  License:    %s; model %s (%s)\n", a.License, r.Model.Name, r.Model.License)
+	fmt.Printf("  Model:      %s from Ollama%s\n", r.Model.OllamaRef(), modelSize(r.Model))
+	fmt.Printf("  Source:     %s, %s\n", hub.Human(r.Source.Bytes), r.Source.Digest)
 	fmt.Printf("  Needs:      %s\n", permissions(r))
-	if hw.TotalRAMMB > 0 && hw.TotalRAMMB<<20 < t.RecommendedRAMBytes {
-		logf("warning: this computer has %s of memory, less than the %s recommended; it may run slowly or fail to load the model", hub.Human(hw.TotalRAMMB<<20), hub.Human(t.RecommendedRAMBytes))
+	hw := hardware.Detect()
+	if hw.TotalRAMMB > 0 && r.RecommendedRAMBytes > 0 && hw.TotalRAMMB<<20 < r.RecommendedRAMBytes {
+		logf("warning: this computer has %s of memory, less than the %s recommended; it may run slowly or fail to load the model", hub.Human(hw.TotalRAMMB<<20), hub.Human(r.RecommendedRAMBytes))
 	}
 	if (len(r.Capabilities) > 0 || len(r.Secrets) > 0) && !yes {
 		return fmt.Errorf("%s asks for the access listed above; rerun with --yes to accept it", a.ID)
@@ -284,7 +277,7 @@ func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from strin
 			fmt.Fprintln(os.Stderr)
 		}
 	}}
-	rec, changed, err := in.Install(cmd.Context(), hub.Request{App: a, Release: r, Target: t, KeyID: l.KeyID, Catalog: l.Location, From: from})
+	rec, changed, err := in.Install(cmd.Context(), hub.Request{App: a, Release: r, KeyID: l.KeyID, Catalog: l.Location, From: from})
 	if err != nil {
 		return err
 	}
@@ -293,22 +286,10 @@ func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from strin
 	} else {
 		fmt.Printf("Installed %s@%s in %s\n", a.ID, rec.Version, rec.Dir)
 	}
-	fmt.Printf("Run it:  %s hub run %s -- -p \"your question\"\n", binName, a.ID)
+	fmt.Printf("Run it:    %s hub run %s -- --help\n", binName, a.ID)
+	fmt.Printf("Test it:   %s hub test %s\n", binName, a.ID)
+	fmt.Printf("Build it:  %s build %s\n", binName, rec.Dir)
 	return nil
-}
-
-func missingFeatures(have, need []string) []string {
-	set := map[string]bool{}
-	for _, f := range have {
-		set[strings.ToLower(f)] = true
-	}
-	var missing []string
-	for _, f := range need {
-		if !set[strings.ToLower(f)] {
-			missing = append(missing, f)
-		}
-	}
-	return missing
 }
 
 func newHubUpdateCmd(load hubLoader) *cobra.Command {
@@ -370,9 +351,13 @@ func newHubListCmd() *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tVERSION\tPLATFORM\tINSTALLED")
+			fmt.Fprintln(tw, "ID\tVERSION\tUNIT\tINSTALLED")
 			for _, r := range list {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.ID, r.Version, r.Platform, r.InstalledAt.Local().Format("2006-01-02 15:04"))
+				unit := r.UnitRef
+				if !r.Current() {
+					unit = "reinstall needed"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.ID, r.Version, unit, r.InstalledAt.Local().Format("2006-01-02 15:04"))
 			}
 			return tw.Flush()
 		},
@@ -384,10 +369,10 @@ func newHubListCmd() *cobra.Command {
 func newHubRemoveCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove <publisher/app>",
-		Short: "Remove an installed application and its run history",
-		Long: `Remove deletes the application's bundle and the run history stored beside it.
-It never touches files you passed to the app, other apps, or the rest of the
-NexusRun store.`,
+		Short: "Remove an installed application",
+		Long: `Remove deletes the application's installed source. It never touches files you
+passed to the app, its model in Ollama, other apps, or the rest of the NexusRun
+store.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := store.Open()
@@ -408,56 +393,90 @@ func newHubRunCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "run <publisher/app> [-- run flags]",
 		Short: "Run an installed application",
-		Long: `Run starts the installed bundle's own launcher, with its pinned NexusRun and
-inference runtime. Everything after -- is passed to it; it accepts the flags of
-` + "`nexus run`" + `, for example:
+		Long: `Run runs the installed app with ` + "`nexus run`" + ` on this computer's inference
+engine. Everything after -- is passed to it, for example:
 
   nexus hub run nexusrun/log-inspector -- --input ./app.log`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := store.Open()
+			rec, err := hubInstalled(cmd, args[0])
 			if err != nil {
 				return err
 			}
-			id, _ := hub.SplitRef(args[0])
-			rec, err := hub.Get(s.Root, id)
-			if err != nil {
-				return err
-			}
-			if rec == nil {
-				return fmt.Errorf("%s is not installed; use `%s hub install %s`", id, binName, id)
-			}
-			// A revocation already known on this computer stops the app.
-			// One published since the catalog was last refreshed cannot be
-			// known offline; `nexus hub update` refreshes it.
-			if l, err := (hub.Source{Home: s.Root, Location: rec.Catalog, Offline: true}).Load(cmd.Context()); err == nil {
-				if a, err := l.Find(id); err == nil {
-					if r, err := a.Release(rec.Version); err == nil && r.Status == hub.StatusRevoked {
-						msg := fmt.Sprintf("%s@%s has been revoked by its publisher", id, rec.Version)
-						if r.RevokedReason != "" {
-							msg += ": " + r.RevokedReason
-						}
-						return fmt.Errorf("%s; run `%s hub update %s`", msg, binName, id)
-					}
-				}
-			}
-			return execLauncher(rec.Launcher(), args[1:])
+			return runSelf(append([]string{"run", rec.Dir}, args[1:]...))
 		},
 	}
 }
 
-// launcherEnv drops variables the bundle sets for itself, so the bundle
-// uses its own state directory and runtime rather than the caller's.
-func launcherEnv() []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		k, _, _ := strings.Cut(kv, "=")
-		if k == "NEXUSRUN_HOME" || strings.HasPrefix(k, "NEXUSRUN_LLAMA_") || k == "LD_LIBRARY_PATH" {
-			continue
-		}
-		env = append(env, kv)
+func newHubTestCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "test <publisher/app> [-- eval flags]",
+		Short: "Run an installed application's acceptance tests on this computer",
+		Long: `Test runs the app's own acceptance suite with ` + "`nexus eval`" + `, on this computer's
+inference engine, and saves the result like any other evaluation. Everything
+after -- is passed to it, for example:
+
+  nexus hub test nexusrun/log-inspector -- --repeat 3`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rec, err := hubInstalled(cmd, args[0])
+			if err != nil {
+				return err
+			}
+			return runSelf(append([]string{"eval", rec.Dir}, args[1:]...))
+		},
 	}
-	return env
+}
+
+// hubInstalled returns the installed, current, unrevoked release of an app.
+func hubInstalled(cmd *cobra.Command, ref string) (*hub.Installed, error) {
+	s, err := store.Open()
+	if err != nil {
+		return nil, err
+	}
+	id, _ := hub.SplitRef(ref)
+	rec, err := hub.Get(s.Root, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, fmt.Errorf("%s is not installed; use `%s hub install %s`", id, binName, id)
+	}
+	if !rec.Current() {
+		return nil, fmt.Errorf("%s was installed by an older NexusRun; install it again with `%s hub install %s`", id, binName, id)
+	}
+	// A revocation already known on this computer stops the app. One
+	// published since the catalog was last refreshed cannot be known
+	// offline; `nexus hub update` refreshes it.
+	if l, err := (hub.Source{Home: s.Root, Location: rec.Catalog, Offline: true}).Load(cmd.Context()); err == nil {
+		if a, err := l.Find(id); err == nil {
+			if r, err := a.Release(rec.Version); err == nil && r.Status == hub.StatusRevoked {
+				msg := fmt.Sprintf("%s@%s has been revoked by its publisher", id, rec.Version)
+				if r.RevokedReason != "" {
+					msg += ": " + r.RevokedReason
+				}
+				return nil, fmt.Errorf("%s; run `%s hub update %s`", msg, binName, id)
+			}
+		}
+	}
+	return rec, nil
+}
+
+// runSelf runs this nexus binary with args, connected to the terminal, and
+// exits with its status.
+func runSelf(args []string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	c := exec.Command(self, args...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = c.Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		os.Exit(exitErr.ExitCode())
+	}
+	return err
 }
 
 func printJSON(v any) error {

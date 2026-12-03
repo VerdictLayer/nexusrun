@@ -18,40 +18,40 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verdictlayer/nexusrun/internal/bundle"
-	"github.com/verdictlayer/nexusrun/internal/runtimepkg"
+	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
 
-// Limits on a bundle archive, independent of what the catalog declares.
-const (
-	maxBundleEntries = 20000
-	maxBundleBytes   = 32 << 30
-)
+// maxSourceEntries bounds the files in a unit source archive.
+const maxSourceEntries = 2000
 
 // Installed is the local record of an active app version. Its presence is
 // what makes a version active: it is written last, atomically, after the
 // version directory is complete and verified.
 type Installed struct {
-	ID            string    `json:"id"`
-	Version       string    `json:"version"`
-	Platform      string    `json:"platform"`
-	BundleDigest  string    `json:"bundleDigest"`
-	UnitRef       string    `json:"unitRef"`
-	UnitDigest    string    `json:"unitDigest"`
-	RuntimeID     string    `json:"runtimeId"`
-	RuntimeDigest string    `json:"runtimeDigest"`
-	ModelDigest   string    `json:"modelDigest,omitempty"`
-	Dir           string    `json:"dir"`
-	CatalogKey    string    `json:"catalogKey"`
-	Catalog       string    `json:"catalog"` // where the catalog came from, for revocation checks
-	InstalledAt   time.Time `json:"installedAt"`
+	ID           string    `json:"id"`
+	Version      string    `json:"version"`
+	UnitRef      string    `json:"unitRef"`
+	SourceDigest string    `json:"sourceDigest"`
+	ModelSource  string    `json:"modelSource,omitempty"`
+	ModelDigest  string    `json:"modelDigest,omitempty"`
+	Dir          string    `json:"dir"` // the unit source: nexus.yaml and its files
+	CatalogKey   string    `json:"catalogKey"`
+	Catalog      string    `json:"catalog"` // where the catalog came from, for revocation checks
+	InstalledAt  time.Time `json:"installedAt"`
 }
 
-// Launcher is the bundle's entry point.
-func (i *Installed) Launcher() string { return filepath.Join(i.Dir, "run") }
+// Current reports whether the record was written by this installer. Older
+// NexusRun releases installed per-platform bundles instead of unit sources.
+func (i *Installed) Current() bool {
+	if i.SourceDigest == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(i.Dir, "nexus.yaml"))
+	return err == nil
+}
 
-// Installer installs bundles into the Hub directory.
+// Installer installs app sources into the Hub directory.
 type Installer struct {
 	Home     string
 	Client   *http.Client
@@ -126,19 +126,22 @@ func List(home string) ([]Installed, error) {
 type Request struct {
 	App     *App
 	Release *Release
-	Target  *Target
 	KeyID   string
 	Catalog string
-	// From is a bundle archive already on this computer (copied from a
-	// connected machine). It is verified exactly like a download.
+	// From is a source archive already on this computer. It is verified
+	// exactly like a download.
 	From string
 }
 
 // Install downloads (or reads), verifies and activates a release. A failure
 // at any step leaves the previously active version untouched.
 func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool, error) {
-	if !rq.Release.Installable() {
-		return nil, false, fmt.Errorf("%s@%s is %s and cannot be installed", rq.App.ID, rq.Release.Version, rq.Release.Status)
+	r := rq.Release
+	if !r.Installable() {
+		return nil, false, fmt.Errorf("%s@%s is %s and cannot be installed", rq.App.ID, r.Version, r.Status)
+	}
+	if r.Source == nil || r.Model == nil {
+		return nil, false, fmt.Errorf("%s@%s has no source or model in the catalog", rq.App.ID, r.Version)
 	}
 	unlock, err := lock(Root(in.Home))
 	if err != nil {
@@ -146,11 +149,11 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 	}
 	defer unlock()
 
-	// A bundle file the user handed over is checked first, whatever else
-	// happens: being told "already installed" about a corrupt copy would
-	// hide the fact that the copy is bad.
+	// A file the user handed over is checked first, whatever else happens:
+	// being told "already installed" about a corrupt copy would hide the
+	// fact that the copy is bad.
 	if rq.From != "" {
-		if err := verifyFile(rq.From, rq.Target); err != nil {
+		if err := verifyFile(rq.From, r.Source); err != nil {
 			return nil, false, err
 		}
 	}
@@ -160,10 +163,7 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 	if check == nil {
 		check = LocalModel
 	}
-	if rq.Release.Model == nil {
-		return nil, false, fmt.Errorf("%s@%s names no model", rq.App.ID, rq.Release.Version)
-	}
-	if err := check(rq.Release.Model); err != nil {
+	if err := check(r.Model); err != nil {
 		return nil, false, err
 	}
 	dir := appDir(in.Home, rq.App.ID)
@@ -171,35 +171,23 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 	if err != nil {
 		return nil, false, err
 	}
-	if cur != nil && cur.Version == rq.Release.Version {
+	if cur != nil && cur.Current() && cur.Version == r.Version {
 		// Versions are immutable. The same version with different bytes is
 		// either a publishing mistake or tampering, and neither should
-		// replace what is running.
-		if cur.BundleDigest != rq.Target.BundleDigest {
-			return nil, false, fmt.Errorf("%s@%s was installed with bundle %s, but the catalog now names %s; a published version must never change, so it is not replaced",
-				rq.App.ID, rq.Release.Version, cur.BundleDigest, rq.Target.BundleDigest)
+		// replace what is installed.
+		if cur.SourceDigest != r.Source.Digest {
+			return nil, false, fmt.Errorf("%s@%s was installed with source %s, but the catalog now names %s; a published version must never change, so it is not replaced",
+				rq.App.ID, r.Version, cur.SourceDigest, r.Source.Digest)
 		}
-		if _, err := os.Stat(cur.Launcher()); err == nil {
-			return cur, false, nil
-		}
-		return nil, false, fmt.Errorf("%s@%s is recorded as installed but its files are missing; run `nexus hub remove %s` and install again", rq.App.ID, rq.Release.Version, rq.App.ID)
+		return cur, false, nil
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, false, err
 	}
-	if free := freeBytes(dir); free >= 0 {
-		need := rq.Target.RequiredDiskBytes
-		if rq.From == "" {
-			need += rq.Target.DownloadBytes
-		}
-		if free < need {
-			return nil, false, fmt.Errorf("not enough disk space in %s: %s free, %s needed", dir, human(free), human(need))
-		}
-	}
 
 	archive := rq.From
 	if archive == "" {
-		if archive, err = in.download(ctx, dir, rq.Target); err != nil {
+		if archive, err = in.download(ctx, dir, r.Source); err != nil {
 			return nil, false, err
 		}
 		defer os.Remove(archive)
@@ -211,44 +199,82 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 	}
 	defer os.RemoveAll(stage)
 	in.logf("verifying and unpacking %s", filepath.Base(archive))
-	if err := Extract(archive, stage, rq.Target.RequiredDiskBytes); err != nil {
+	if err := Extract(archive, stage, MaxSourceBytes); err != nil {
 		return nil, false, err
 	}
-	if err := checkBundle(stage, rq.Release, rq.Target); err != nil {
+	if err := CheckSource(stage, r); err != nil {
 		return nil, false, err
 	}
 	if err := sealReleaseFiles(stage); err != nil {
 		return nil, false, err
 	}
 
-	final := filepath.Join(dir, rq.Release.Version)
+	final := filepath.Join(dir, r.Version)
 	// A leftover directory for this version that is not active is debris
-	// from an earlier failed attempt.
-	_ = os.RemoveAll(final)
+	// from an earlier failed attempt or an older install format.
+	if err := removeTree(final); err != nil {
+		return nil, false, err
+	}
 	if err := os.Rename(stage, final); err != nil {
 		return nil, false, err
 	}
 	rec := &Installed{
-		ID: rq.App.ID, Version: rq.Release.Version, Platform: rq.Target.Platform(),
-		BundleDigest: rq.Target.BundleDigest, UnitRef: rq.Release.UnitRef, UnitDigest: rq.Release.UnitDigest,
-		RuntimeID: rq.Target.RuntimeID, RuntimeDigest: rq.Target.RuntimeDigest,
+		ID: rq.App.ID, Version: r.Version, UnitRef: r.UnitRef, SourceDigest: r.Source.Digest,
+		ModelSource: r.Model.Source, ModelDigest: r.Model.Digest,
 		Dir: final, CatalogKey: rq.KeyID, Catalog: rq.Catalog, InstalledAt: time.Now().UTC(),
-	}
-	if rq.Release.Model != nil {
-		rec.ModelDigest = rq.Release.Model.Digest
 	}
 	if err := writeJSON(filepath.Join(dir, "installed.json"), rec); err != nil {
 		return nil, false, err
 	}
 	// Only now that the new version is active are older ones removed.
 	if cur != nil && cur.Dir != final {
-		_ = os.RemoveAll(cur.Dir)
+		_ = removeTree(cur.Dir)
 	}
 	return rec, true, nil
 }
 
-// Remove deletes an installed app: its release files and the run history
-// kept beside them. Nothing outside the app's own directory is touched.
+// CheckSource confirms an unpacked unit source is the release the signed
+// catalog describes: the unit it names, the model it pins, and nothing a Hub
+// app may not do.
+func CheckSource(dir string, r *Release) error {
+	m, err := manifest.Load(dir)
+	if err != nil {
+		return fmt.Errorf("app source: %w", err)
+	}
+	var problems []string
+	if m.Ref() != r.UnitRef {
+		problems = append(problems, fmt.Sprintf("source is unit %s, the catalog says %s", m.Ref(), r.UnitRef))
+	}
+	switch {
+	case len(m.Models) != 1:
+		problems = append(problems, fmt.Sprintf("source declares %d models, the catalog lists one", len(m.Models)))
+	default:
+		mod := m.Models[0]
+		digest := mod.SHA256
+		if digest != "" && !strings.HasPrefix(digest, "sha256:") {
+			digest = "sha256:" + digest
+		}
+		if mod.Source != r.Model.Source || digest != r.Model.Digest {
+			problems = append(problems, fmt.Sprintf("source uses %s (%s), the catalog says %s (%s)", mod.Source, digest, r.Model.Source, r.Model.Digest))
+		}
+	}
+	if m.Entrypoint.Type != "chat" {
+		problems = append(problems, "Hub apps are chat agents; the source's entrypoint is "+m.Entrypoint.Type)
+	}
+	if len(m.Tools) > 0 || len(m.MCPServers) > 0 {
+		problems = append(problems, "Hub apps have no tools or MCP servers; the source declares some")
+	}
+	if len(m.Secrets) > 0 {
+		problems = append(problems, "Hub apps need no secrets; the source declares some")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("app source does not match the signed catalog: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// Remove deletes an installed app: its source and nothing else. Run history
+// and the model in Ollama are not touched.
 func Remove(home, id string) error {
 	unlock, err := lock(Root(home))
 	if err != nil {
@@ -268,11 +294,23 @@ func Remove(home, id string) error {
 	if err := os.Remove(filepath.Join(dir, "installed.json")); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeTree(dir); err != nil {
 		return err
 	}
 	_ = os.Remove(filepath.Dir(dir)) // the publisher directory, if now empty
 	return nil
+}
+
+// removeTree deletes a directory tree whose files may be read-only. On
+// Windows a read-only file cannot be deleted until it is made writable.
+func removeTree(dir string) error {
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 func (in *Installer) client() *http.Client {
@@ -294,29 +332,29 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 		return errors.New("too many redirects")
 	}
 	h := req.URL.Hostname()
-	if req.URL.Scheme != "https" || !(BundleHosts[h] || RedirectHosts[h]) {
+	if req.URL.Scheme != "https" || !(DownloadHosts[h] || RedirectHosts[h]) {
 		return fmt.Errorf("download redirected to %s, which is not an official download host", req.URL.Host)
 	}
 	return nil
 }
 
-// download streams the bundle into dir, hashing as it goes. It reads at
-// most the declared size plus one byte, so a server cannot fill the disk.
-func (in *Installer) download(ctx context.Context, dir string, t *Target) (string, error) {
-	if err := checkBundleURL(t.BundleURL); err != nil {
+// download streams the source archive into dir, hashing as it goes. It
+// reads at most the declared size plus one byte.
+func (in *Installer) download(ctx context.Context, dir string, src *AppSource) (string, error) {
+	if err := checkDownloadURL(src.URL); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.BundleURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
 	if err != nil {
 		return "", err
 	}
 	resp, err := in.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("download %s: %w", t.BundleURL, err)
+		return "", fmt.Errorf("download %s: %w", src.URL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: server answered %s", t.BundleURL, resp.Status)
+		return "", fmt.Errorf("download %s: server answered %s", src.URL, resp.Status)
 	}
 	f, err := os.CreateTemp(dir, ".download-*.tar.gz")
 	if err != nil {
@@ -330,18 +368,18 @@ func (in *Installer) download(ctx context.Context, dir string, t *Target) (strin
 			os.Remove(name)
 		}
 	}()
-	in.logf("downloading %s (%s)", path.Base(t.BundleURL), human(t.DownloadBytes))
+	in.logf("downloading %s (%s)", path.Base(src.URL), human(src.Bytes))
 	h := sha256.New()
-	pw := &progressWriter{total: t.DownloadBytes, fn: in.Progress}
-	n, err := io.Copy(io.MultiWriter(f, h, pw), io.LimitReader(resp.Body, t.DownloadBytes+1))
+	pw := &progressWriter{total: src.Bytes, fn: in.Progress}
+	n, err := io.Copy(io.MultiWriter(f, h, pw), io.LimitReader(resp.Body, src.Bytes+1))
 	if err != nil {
 		return "", fmt.Errorf("download interrupted after %s: %w", human(n), err)
 	}
-	if n != t.DownloadBytes {
-		return "", fmt.Errorf("download was %d bytes, the catalog says %d; refusing it", n, t.DownloadBytes)
+	if n != src.Bytes {
+		return "", fmt.Errorf("download was %d bytes, the catalog says %d; refusing it", n, src.Bytes)
 	}
-	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != t.BundleDigest {
-		return "", fmt.Errorf("downloaded bundle has digest %s, the signed catalog says %s; refusing it", got, t.BundleDigest)
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != src.Digest {
+		return "", fmt.Errorf("downloaded source has digest %s, the signed catalog says %s; refusing it", got, src.Digest)
 	}
 	if err := f.Close(); err != nil {
 		return "", err
@@ -350,7 +388,7 @@ func (in *Installer) download(ctx context.Context, dir string, t *Target) (strin
 	return name, nil
 }
 
-func verifyFile(p string, t *Target) error {
+func verifyFile(p string, src *AppSource) error {
 	f, err := os.Open(p)
 	if err != nil {
 		return err
@@ -360,15 +398,15 @@ func verifyFile(p string, t *Target) error {
 	if err != nil {
 		return err
 	}
-	if info.Size() != t.DownloadBytes {
-		return fmt.Errorf("%s is %d bytes, the catalog says %d; it is not this release's bundle", p, info.Size(), t.DownloadBytes)
+	if info.Size() != src.Bytes {
+		return fmt.Errorf("%s is %d bytes, the catalog says %d; it is not this release's source", p, info.Size(), src.Bytes)
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return err
 	}
-	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != t.BundleDigest {
-		return fmt.Errorf("%s has digest %s, the signed catalog says %s; refusing it", p, got, t.BundleDigest)
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != src.Digest {
+		return fmt.Errorf("%s has digest %s, the signed catalog says %s; refusing it", p, got, src.Digest)
 	}
 	return nil
 }
@@ -392,8 +430,8 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 // devices, duplicate names and archives past the size or entry limits are
 // rejected before anything is written outside dest.
 func Extract(archive, dest string, limit int64) error {
-	if limit <= 0 || limit > maxBundleBytes {
-		limit = maxBundleBytes
+	if limit <= 0 || limit > MaxSourceBytes {
+		limit = MaxSourceBytes
 	}
 	f, err := os.Open(archive)
 	if err != nil {
@@ -402,7 +440,7 @@ func Extract(archive, dest string, limit int64) error {
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("bundle is not a gzip archive: %w", err)
+		return fmt.Errorf("archive is not gzip: %w", err)
 	}
 	defer gz.Close()
 	root, err := os.OpenRoot(dest)
@@ -419,10 +457,10 @@ func Extract(archive, dest string, limit int64) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("bundle archive is corrupt: %w", err)
+			return fmt.Errorf("archive is corrupt: %w", err)
 		}
-		if entries >= maxBundleEntries {
-			return fmt.Errorf("bundle has more than %d entries", maxBundleEntries)
+		if entries >= maxSourceEntries {
+			return fmt.Errorf("archive has more than %d entries", maxSourceEntries)
 		}
 		name, err := cleanEntry(hdr.Name)
 		if err != nil {
@@ -432,7 +470,7 @@ func Extract(archive, dest string, limit int64) error {
 			continue
 		}
 		if seen[name] {
-			return fmt.Errorf("bundle lists %s twice", name)
+			return fmt.Errorf("archive lists %s twice", name)
 		}
 		seen[name] = true
 		switch hdr.Typeflag {
@@ -442,7 +480,7 @@ func Extract(archive, dest string, limit int64) error {
 			}
 		case tar.TypeReg:
 			if hdr.Size < 0 || total+hdr.Size > limit {
-				return fmt.Errorf("bundle expands past %s; refusing it", human(limit))
+				return fmt.Errorf("archive expands past %s; refusing it", human(limit))
 			}
 			if d := path.Dir(name); d != "." {
 				if err := root.MkdirAll(d, 0o755); err != nil {
@@ -466,77 +504,28 @@ func Extract(archive, dest string, limit int64) error {
 				return err
 			}
 			if n != hdr.Size {
-				return fmt.Errorf("bundle entry %s is truncated", name)
+				return fmt.Errorf("archive entry %s is truncated", name)
 			}
 			total += n
 		default:
-			return fmt.Errorf("bundle entry %s is a link or special file; refusing it", name)
+			return fmt.Errorf("archive entry %s is a link or special file; refusing it", name)
 		}
 	}
 }
 
 func cleanEntry(name string) (string, error) {
 	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") || strings.ContainsRune(name, 0) {
-		return "", fmt.Errorf("bundle entry %q has an unsafe path", name)
+		return "", fmt.Errorf("archive entry %q has an unsafe path", name)
 	}
 	c := path.Clean(name)
 	if c == ".." || strings.HasPrefix(c, "../") {
-		return "", fmt.Errorf("bundle entry %q leaves the bundle", name)
+		return "", fmt.Errorf("archive entry %q leaves the archive", name)
 	}
 	return c, nil
 }
 
-// checkBundle confirms the unpacked bundle is the release the signed
-// catalog describes, and that its runtime is intact, before it can run.
-func checkBundle(dir string, r *Release, t *Target) error {
-	b, err := os.ReadFile(filepath.Join(dir, "bundle.json"))
-	if err != nil {
-		return fmt.Errorf("bundle has no bundle.json: %w", err)
-	}
-	var m bundle.Manifest
-	if err := json.Unmarshal(b, &m); err != nil {
-		return fmt.Errorf("bundle.json is malformed: %w", err)
-	}
-	var problems []string
-	if m.Schema != bundle.Schema {
-		problems = append(problems, "unknown bundle schema "+m.Schema)
-	}
-	if m.Target != t.OS+"/"+t.Arch {
-		problems = append(problems, fmt.Sprintf("bundle targets %s, the catalog says %s/%s", m.Target, t.OS, t.Arch))
-	}
-	if m.UnitDigest != r.UnitDigest {
-		problems = append(problems, fmt.Sprintf("bundle unit %s, the catalog says %s", m.UnitDigest, r.UnitDigest))
-	}
-	if m.RuntimeID != t.RuntimeID || strings.TrimPrefix(m.RuntimeDigest, "sha256:") != strings.TrimPrefix(t.RuntimeDigest, "sha256:") {
-		problems = append(problems, fmt.Sprintf("bundle runtime %s, the catalog says %s", m.RuntimeID, t.RuntimeID))
-	}
-	switch {
-	case len(m.Models) == 0:
-		problems = append(problems, "bundle carries its own model weights; Hub apps use a model pulled with Ollama")
-	case len(m.Models) != 1 || r.Model == nil:
-		problems = append(problems, fmt.Sprintf("bundle needs %d model(s), the catalog lists one", len(m.Models)))
-	case m.Models[0].Source != r.Model.Source || m.Models[0].Digest != r.Model.Digest:
-		problems = append(problems, fmt.Sprintf("bundle uses %s (%s), the catalog says %s (%s)", m.Models[0].Source, m.Models[0].Digest, r.Model.Source, r.Model.Digest))
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("bundle does not match the signed catalog: %s", strings.Join(problems, "; "))
-	}
-	sum, err := fileSHA(filepath.Join(dir, "bin", "nexus"))
-	if err != nil || sum != m.NexusSHA256 {
-		return errors.New("bundle's NexusRun executable does not match bundle.json")
-	}
-	if _, err := runtimepkg.VerifyDirectory(filepath.Join(dir, "runtime")); err != nil {
-		return fmt.Errorf("bundle runtime failed verification: %w", err)
-	}
-	if info, err := os.Stat(filepath.Join(dir, "run")); err != nil || info.Mode()&0o111 == 0 {
-		return errors.New("bundle has no executable launcher")
-	}
-	return nil
-}
-
-// sealReleaseFiles makes release files read-only. Directories stay
-// writable so the launcher can create its state directory and so removal
-// works without changing modes back.
+// sealReleaseFiles makes release files read-only, so the installed source
+// stays the source the catalog signed.
 func sealReleaseFiles(dir string) error {
 	return filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -548,19 +537,6 @@ func sealReleaseFiles(dir string) error {
 		}
 		return os.Chmod(p, info.Mode().Perm()&^0o222)
 	})
-}
-
-func fileSHA(p string) (string, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func human(n int64) string {
