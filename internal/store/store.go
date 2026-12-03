@@ -117,7 +117,7 @@ type Progress func(done, total int64)
 func (s *Store) Cached(source, wantDigest string) (*ResolvedModel, bool) {
 	switch {
 	case strings.HasPrefix(source, "ollama:"):
-		m, err := resolveOllama(strings.TrimPrefix(source, "ollama:"))
+		m, err := resolvePinnedOllama(strings.TrimPrefix(source, "ollama:"), wantDigest)
 		return m, err == nil
 	case strings.HasPrefix(source, "hf:"), strings.HasPrefix(source, "http://"), strings.HasPrefix(source, "https://"):
 		digest, err := normalizeDigest(wantDigest)
@@ -205,7 +205,7 @@ func (s *Store) DownloadSize(ctx context.Context, source string) (int64, error) 
 func (s *Store) Resolve(source, wantDigest string, p Progress) (*ResolvedModel, error) {
 	switch {
 	case strings.HasPrefix(source, "ollama:"):
-		return resolveOllama(strings.TrimPrefix(source, "ollama:"))
+		return resolvePinnedOllama(strings.TrimPrefix(source, "ollama:"), wantDigest)
 	case strings.HasPrefix(source, "hf:"):
 		url, err := hfResolveURL(strings.TrimPrefix(source, "hf:"))
 		if err != nil {
@@ -450,6 +450,26 @@ var (
 	ollamaTagPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
+// resolvePinnedOllama resolves an Ollama model and, when the unit pins a
+// digest, refuses weights that differ from it. Ollama tags move when a model
+// is republished, so the same name can mean different weights on two
+// computers; the pin is what makes the agent the one that was tested.
+func resolvePinnedOllama(ref, wantDigest string) (*ResolvedModel, error) {
+	want, err := normalizeDigest(wantDigest)
+	if err != nil {
+		return nil, err
+	}
+	m, err := resolveOllama(ref)
+	if err != nil {
+		return nil, err
+	}
+	if want != "" && m.Digest != want {
+		return nil, fmt.Errorf("ollama model %s on this computer has weights %s, but the unit was built and tested with %s; "+
+			"this computer pulled a different version of %s", ref, m.Digest, want, ref)
+	}
+	return m, nil
+}
+
 // resolveOllama locates the GGUF weights layer for an Ollama model and
 // returns its blob path directly — no copy, no second download.
 func resolveOllama(ref string) (*ResolvedModel, error) {
@@ -503,7 +523,7 @@ func resolveOllama(ref string) (*ResolvedModel, error) {
 		}
 		return nil, fmt.Errorf("ollama model %q has no weights layer", ref)
 	}
-	return nil, fmt.Errorf("ollama model %q not found; looked in:\n  %s", ref, strings.Join(tried, "\n  "))
+	return nil, fmt.Errorf("model %s is not on this computer; download it with:\n  ollama pull %s\n(looked in %s)", ref, ref, strings.Join(tried, ", "))
 }
 
 // ollamaModelInfo reads the quantization and parameter count Ollama records

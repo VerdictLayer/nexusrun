@@ -58,6 +58,8 @@ packaging entirely — the fast inner loop while developing.
 | Flag | Default | Meaning |
 |---|---|---|
 | `-p, --prompt` | — | Prompt to send |
+| `--input` | — | Attach a local text file, or `-` for standard input |
+| `--input-max-bytes` | `8192` | Most bytes of `--input` to send |
 | `--device` | auto | Force `npu`, `gpu`, or `cpu` |
 | `--backend` | auto | Force `llama.cpp`, `llama.cpp/server`, `ollama`, or `onnxruntime` |
 | `-n, --max-tokens` | `256` | Maximum tokens to generate |
@@ -77,6 +79,30 @@ packaging entirely — the fast inner loop while developing.
 service and reports device `AUTO`. Ollama chooses its own device, so omit
 `--device`. Sealed model weights use a path-based backend such as
 `llama.cpp/server`. An explicit `--backend` bypasses the daemon.
+
+`--input` sends a file to the model as data. The file goes first, inside
+an `<input>` block, and the prompt follows it, where a small model is most
+likely to act on it. Each line is numbered with its position in the
+original file so answers can cite it. Before anything is sent:
+
+- obvious credentials — `password=` and similar assignments, bearer
+  tokens, passwords in URLs, private key blocks, and AWS, GitHub, Slack
+  and `sk-` keys — are replaced with `[REDACTED]`;
+- when the file is larger than `--input-max-bytes`, whole lines are kept
+  from the end and the block says which lines were left out;
+- bytes that are not valid UTF-8 are replaced with `\uFFFD`;
+- empty and binary files are refused.
+
+What was trimmed or redacted is printed on standard error. After the
+answer, every `line N: quote` in it is compared with the file, and any
+quote that is not on the line it names is reported on standard error with
+the line where it does appear. Models get line numbers wrong even when
+they quote correctly; this check does not depend on the model.
+
+```sh
+nexus run log-inspector:0.1.0 --input /var/log/app.log
+journalctl -u nginx -n 200 | nexus run log-inspector:0.1.0 --input -
+```
 
 When `nexus serve` is running, an ordinary `run` reaches it automatically and skips
 model load; it falls back to direct execution after a 300 ms dial
@@ -167,9 +193,12 @@ launchers use explicit packaged paths and do not silently fall back.
 
 #### `nexus bundle <ref>`
 
-Create a target-specific offline deployment containing a target NexusRun
-binary, exact managed runtime, sealed `.nx` agent, launcher, manifest, and
-notices. Required flags are `--target os/arch`, `--runtime <id>`, and `-o`.
+Create a target-specific deployment containing a target NexusRun binary,
+exact managed runtime, `.nx` agent, launcher, manifest, and notices. The agent
+is either sealed (`nexus build --seal`, weights included) or links each model
+to an `ollama:` source pinned with `sha256`; a linked bundle carries no
+weights, lists its models in `bundle.json`, and runs only where Ollama holds
+those exact weights. Required flags are `--target os/arch`, `--runtime <id>`, and `-o`.
 Use `--nexus` for a cross-target executable. See
 [RUNTIME_PACKAGES.md](RUNTIME_PACKAGES.md).
 

@@ -1,11 +1,12 @@
 apiVersion: nexusrun.dev/v1
 name: offline-chat
 version: 0.1.0
-description: Minimal sealed-chat example for the offline bundle smoke test
+description: Minimal chat example for the offline bundle smoke test
 license: MIT
 models:
   - id: main
-    source: ./model.gguf
+    source: ollama:qwen2.5:1.5b
+    sha256: 183715c435899236895da3869489cc30ac241476b4971a20285b1a462818a5b4
     context: 2048
 entrypoint:
   type: chat

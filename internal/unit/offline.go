@@ -20,6 +20,22 @@ func ValidateOffline(ctx context.Context, s *store.Store, ref, target string) er
 
 // ValidateOfflineAgent checks the portable agent portion of a deployment
 // bundle. The caller supplies and independently verifies the runtime package.
+// LinksOllamaOnly reports whether every model of m is a single Ollama model
+// pinned by digest. A bundle of such a unit carries no weights: each
+// computer that runs it pulls the model with Ollama, and NexusRun refuses
+// weights that differ from the pin.
+func LinksOllamaOnly(m *manifest.Manifest) bool {
+	if len(m.Models) == 0 {
+		return false
+	}
+	for _, mod := range m.Models {
+		if mod.Auto() || !strings.HasPrefix(mod.Source, "ollama:") || mod.SHA256 == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func ValidateOfflineAgent(ctx context.Context, s *store.Store, ref, target string) error {
 	return validateOffline(ctx, s, ref, target, checkBundleAgent)
 }
@@ -65,7 +81,8 @@ func validateOffline(ctx context.Context, s *store.Store, ref, target string, mo
 		return fmt.Errorf("offline export target %q is not declared in installation.targets", target)
 	}
 	var problems []string
-	if om.Annotations[AnnotationSealed] != "true" {
+	sealed := om.Annotations[AnnotationSealed] == "true"
+	if !sealed && !(mode == checkBundleAgent && LinksOllamaOnly(m)) {
 		problems = append(problems, "model weights are linked, not sealed (rebuild with --seal)")
 	}
 	want := 0
@@ -82,7 +99,7 @@ func validateOffline(ctx context.Context, s *store.Store, ref, target string, mo
 			have++
 		}
 	}
-	if have < want {
+	if sealed && have < want {
 		problems = append(problems, fmt.Sprintf("artifact has %d of %d required model layer(s)", have, want))
 	}
 	tmp, err := os.MkdirTemp("", "nexus-offline-check-*")

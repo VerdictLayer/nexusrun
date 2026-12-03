@@ -60,10 +60,14 @@ Linux arm64 runtimes are built on an arm64 host with `linux/arm64`.
 
 ## Full offline deployment
 
-The unit must declare the target and have sealed model layers. Import the
-reviewed runtime, build the matching NexusRun binary, then export:
+The unit must declare the target, and each model must be sealed into it or
+linked to an `ollama:` source pinned with `sha256`. A linked bundle carries no
+weights: every computer that runs it needs the model in Ollama, and NexusRun
+refuses weights that differ from the pin. Import the reviewed runtime, build
+the matching NexusRun binary, then export:
 
 ```sh
+ollama pull qwen2.5:1.5b
 nexus build examples/offline-chat --seal -o offline-chat.nx
 nexus runtime import dist/llama-b10695-linux-amd64.runtime.tar.gz
 nexus bundle offline-chat:0.1.0 \

@@ -33,6 +33,16 @@ type Manifest struct {
 	NexusSHA256      string   `json:"nexus_sha256"`
 	Created          string   `json:"created"`
 	HostDependencies []string `json:"host_dependencies,omitempty"`
+	// Models lists the Ollama models a bundle without weights needs on the
+	// computer that runs it. It is empty for a sealed bundle.
+	Models []Model `json:"models,omitempty"`
+}
+
+// Model is one model a bundle expects to find in the local Ollama store.
+type Model struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Digest string `json:"digest"`
 }
 type Options struct{ Ref, Target, RuntimeID, NexusPath, Output string }
 
@@ -57,9 +67,19 @@ func Export(ctx context.Context, s *store.Store, o Options) (*Manifest, error) {
 	if err = unit.ValidateOfflineAgent(ctx, s, o.Ref, o.Target); err != nil {
 		return nil, err
 	}
-	m, _, err := unit.Resolve(ctx, s, o.Ref)
+	m, om, err := unit.Resolve(ctx, s, o.Ref)
 	if err != nil {
 		return nil, err
+	}
+	var models []Model
+	if om.Annotations[unit.AnnotationSealed] != "true" {
+		for _, mod := range m.Models {
+			d := mod.SHA256
+			if !strings.HasPrefix(d, "sha256:") {
+				d = "sha256:" + d
+			}
+			models = append(models, Model{ID: mod.ID, Source: mod.Source, Digest: d})
+		}
 	}
 	ud, err := unit.Digest(ctx, s, o.Ref)
 	if err != nil {
@@ -96,7 +116,7 @@ func Export(ctx context.Context, s *store.Store, o Options) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	bm := &Manifest{Schema: Schema, Unit: m.Ref(), UnitDigest: ud, RuntimeID: rm.ID(), RuntimeDigest: rm.PayloadDigest, Target: o.Target, NexusSHA256: nh, Created: time.Now().UTC().Format(time.RFC3339), HostDependencies: rm.HostDependencies}
+	bm := &Manifest{Schema: Schema, Unit: m.Ref(), UnitDigest: ud, RuntimeID: rm.ID(), RuntimeDigest: rm.PayloadDigest, Target: o.Target, NexusSHA256: nh, Created: time.Now().UTC().Format(time.RFC3339), HostDependencies: rm.HostDependencies, Models: models}
 	b, _ := json.MarshalIndent(bm, "", "  ")
 	if err = os.WriteFile(filepath.Join(stage, "bundle.json"), b, 0o644); err != nil {
 		return nil, err
