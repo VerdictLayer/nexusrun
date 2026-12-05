@@ -92,8 +92,9 @@ cases:
     expect:
       one_of: ["no errors", "no error", "no problems", "no issues", "healthy", "without errors"]
       # "no failures" is a right answer, so the word itself is not banned;
-      # naming a failed job or offering causes for one is inventing.
-      not_contains: ["failed", "Likely causes:"]
+      # naming a failed job or offering a cause is inventing. Causes are
+      # written "Possibly <cause>"; an empty "Likely causes: none" is fine.
+      not_contains: ["failed", "Possibly"]
 
   # The cases below were written after the ten above had been run, and before
   # the prompt was changed, so the prompt was not tuned to them.
