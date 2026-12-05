@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verdictlayer/nexusrun/internal/appui"
 	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
@@ -35,10 +36,38 @@ type Installed struct {
 	SourceDigest string    `json:"sourceDigest"`
 	ModelSource  string    `json:"modelSource,omitempty"`
 	ModelDigest  string    `json:"modelDigest,omitempty"`
+	ModelBytes   int64     `json:"modelBytes,omitempty"`
 	Dir          string    `json:"dir"` // the unit source: nexus.yaml and its files
 	CatalogKey   string    `json:"catalogKey"`
 	Catalog      string    `json:"catalog"` // where the catalog came from, for revocation checks
 	InstalledAt  time.Time `json:"installedAt"`
+	// Tree is the digest of every file in Dir, taken when the source was
+	// verified, so a changed or missing file is noticed before the app runs.
+	Tree string `json:"tree,omitempty"`
+	// Evaluation is the acceptance run that let this version become active
+	// on this computer, when one ran.
+	Evaluation *LocalEvaluation `json:"evaluation,omitempty"`
+	// Previous is the version that was active before this one. Its files
+	// are kept so it can be restored with Rollback.
+	Previous *Installed `json:"previous,omitempty"`
+}
+
+// LocalEvaluation is an acceptance run on this computer.
+type LocalEvaluation struct {
+	Record      string    `json:"record,omitempty"` // saved `nexus eval` report ID
+	Suite       string    `json:"suite"`
+	Passed      int       `json:"passed"`
+	Total       int       `json:"total"`
+	GatePassed  bool      `json:"gatePassed"`
+	MinPassed   int       `json:"minPassed"`
+	Required    []string  `json:"required,omitempty"`
+	Reasons     []string  `json:"reasons,omitempty"`
+	Failed      []string  `json:"failed,omitempty"`
+	Backend     string    `json:"backend"`
+	Device      string    `json:"device"`
+	Runtime     string    `json:"runtime,omitempty"` // inference runtime and version
+	ModelDigest string    `json:"modelDigest,omitempty"`
+	RanAt       time.Time `json:"ranAt"`
 }
 
 // Current reports whether the record was written by this installer. Older
@@ -62,9 +91,35 @@ type Installer struct {
 	CheckModel func(*Model) error
 }
 
+// ErrModelMissing reports a model that has to be downloaded before the app
+// can run.
+var ErrModelMissing = errors.New("the model is not on this computer")
+
+// ModelPresent reports whether the release's model, with its pinned digest,
+// is on this computer: in Ollama for an Ollama model, in the NexusRun store
+// under home for a Hugging Face one.
+func ModelPresent(home string, m *Model) error {
+	if m.IsOllama() {
+		return LocalModel(m)
+	}
+	s := &store.Store{Root: home}
+	if _, ok := s.Cached(m.Source, m.Digest); ok {
+		return nil
+	}
+	return fmt.Errorf("%w: %s (%s) downloads from Hugging Face", ErrModelMissing, m.Name, human(m.Bytes))
+}
+
 // LocalModel checks that Ollama on this computer holds the model with the
-// pinned digest, and says how to get it when it does not.
+// pinned digest, and says how to get it when it does not. A Hugging Face
+// model is checked in the default NexusRun store.
 func LocalModel(m *Model) error {
+	if !m.IsOllama() {
+		s, err := store.Open()
+		if err != nil {
+			return err
+		}
+		return ModelPresent(s.Root, m)
+	}
 	_, err := store.ResolvePinnedOllama(m.OllamaRef(), m.Digest)
 	if err == nil {
 		return nil
@@ -100,10 +155,73 @@ func Get(home, id string) (*Installed, error) {
 	if err := json.Unmarshal(b, &rec); err != nil {
 		return nil, fmt.Errorf("installed record for %s is unreadable: %w", id, err)
 	}
-	if rec.ID != id || !strings.HasPrefix(rec.Dir, appDir(home, id)+string(os.PathSeparator)) {
+	inside := func(r *Installed) bool {
+		return r.ID == id && strings.HasPrefix(r.Dir, appDir(home, id)+string(os.PathSeparator))
+	}
+	if !inside(&rec) || (rec.Previous != nil && (!inside(rec.Previous) || rec.Previous.Previous != nil)) {
 		return nil, fmt.Errorf("installed record for %s does not match its location", id)
 	}
 	return &rec, nil
+}
+
+// Verify checks the installed files against the tree digest taken when they
+// were verified. Records written before tree digests existed pass.
+func (i *Installed) Verify() error {
+	if !i.Current() {
+		return fmt.Errorf("%s@%s is missing files; install it again", i.ID, i.Version)
+	}
+	if i.Tree == "" {
+		return nil
+	}
+	got, err := TreeDigest(i.Dir)
+	if err != nil {
+		return fmt.Errorf("%s@%s: %w", i.ID, i.Version, err)
+	}
+	if got != i.Tree {
+		return fmt.Errorf("%s@%s has files that differ from the verified release; install it again to repair it", i.ID, i.Version)
+	}
+	return nil
+}
+
+// TreeDigest hashes every regular file under dir with its relative path, in
+// a fixed order. Links and special files are refused: a verified source has
+// none.
+func TreeDigest(dir string) (string, error) {
+	type entry struct{ rel, sum string }
+	var entries []entry
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", p)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		entries = append(entries, entry{filepath.ToSlash(rel), hex.EncodeToString(h.Sum(nil))})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	h := sha256.New()
+	for _, e := range entries {
+		fmt.Fprintf(h, "%s\x00%s\n", e.rel, e.sum)
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // List returns every installed app.
@@ -133,6 +251,26 @@ type Request struct {
 	From string
 }
 
+// Staged is a verified release unpacked beside the active version, not yet
+// active. While it exists it holds the Hub lock, so nothing else installs,
+// updates or removes apps until it is activated or discarded.
+type Staged struct {
+	App     *App
+	Release *Release
+	KeyID   string
+	Catalog string
+	// Dir is the unpacked, verified unit source. It is empty when Same is
+	// set.
+	Dir  string
+	Tree string
+	// Same is the active record when this exact release is already active;
+	// nothing was staged.
+	Same *Installed
+
+	home   string
+	unlock func()
+}
+
 // Install downloads (or reads), verifies and activates a release. A failure
 // at any step leaves the previously active version untouched.
 func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool, error) {
@@ -143,95 +281,270 @@ func (in *Installer) Install(ctx context.Context, rq Request) (*Installed, bool,
 	if r.Source == nil || r.Model == nil {
 		return nil, false, fmt.Errorf("%s@%s has no source or model in the catalog", rq.App.ID, r.Version)
 	}
-	unlock, err := lock(Root(in.Home))
-	if err != nil {
-		return nil, false, err
+	// The app is useless without its model. Pulling an Ollama model is the
+	// user's step: check before downloading anything.
+	check := in.CheckModel
+	if check == nil {
+		check = func(m *Model) error { return ModelPresent(in.Home, m) }
 	}
-	defer unlock()
-
-	// A file the user handed over is checked first, whatever else happens:
-	// being told "already installed" about a corrupt copy would hide the
-	// fact that the copy is bad.
 	if rq.From != "" {
+		// A file the user handed over is checked first, whatever else
+		// happens: being told about a missing model or "already installed"
+		// for a corrupt copy would hide the fact that the copy is bad.
 		if err := verifyFile(rq.From, r.Source); err != nil {
 			return nil, false, err
 		}
 	}
-	// The app is useless without its model, and pulling it is the user's
-	// step: check before downloading anything.
-	check := in.CheckModel
-	if check == nil {
-		check = LocalModel
-	}
 	if err := check(r.Model); err != nil {
 		return nil, false, err
 	}
-	dir := appDir(in.Home, rq.App.ID)
-	cur, err := Get(in.Home, rq.App.ID)
+	st, err := in.Begin(ctx, rq)
 	if err != nil {
 		return nil, false, err
+	}
+	if st.Same != nil {
+		st.Discard()
+		return st.Same, false, nil
+	}
+	rec, err := in.Activate(st, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	return rec, true, nil
+}
+
+// Begin takes the Hub lock, then downloads (or reads) and verifies a
+// release's source and unpacks it into a staging directory. The caller then
+// prepares and tests it, and calls Activate or Discard; one of them must be
+// called to release the lock.
+func (in *Installer) Begin(ctx context.Context, rq Request) (*Staged, error) {
+	r := rq.Release
+	if !r.Installable() {
+		return nil, fmt.Errorf("%s@%s is %s and cannot be installed", rq.App.ID, r.Version, r.Status)
+	}
+	if r.Source == nil || r.Model == nil {
+		return nil, fmt.Errorf("%s@%s has no source or model in the catalog", rq.App.ID, r.Version)
+	}
+	unlock, err := lock(Root(in.Home))
+	if err != nil {
+		return nil, err
+	}
+	st := &Staged{App: rq.App, Release: r, KeyID: rq.KeyID, Catalog: rq.Catalog, home: in.Home, unlock: unlock}
+	ok := false
+	defer func() {
+		if !ok {
+			st.Discard()
+		}
+	}()
+	if rq.From != "" {
+		if err := verifyFile(rq.From, r.Source); err != nil {
+			return nil, err
+		}
+	}
+	dir := appDir(in.Home, rq.App.ID)
+	// Holding the lock, nothing else is staging: anything left in a stage
+	// directory is debris from an interrupted install.
+	ReclaimStaging(in.Home, rq.App.ID)
+	cur, err := Get(in.Home, rq.App.ID)
+	if err != nil {
+		return nil, err
 	}
 	if cur != nil && cur.Current() && cur.Version == r.Version {
 		// Versions are immutable. The same version with different bytes is
 		// either a publishing mistake or tampering, and neither should
 		// replace what is installed.
 		if cur.SourceDigest != r.Source.Digest {
-			return nil, false, fmt.Errorf("%s@%s was installed with source %s, but the catalog now names %s; a published version must never change, so it is not replaced",
+			return nil, fmt.Errorf("%s@%s was installed with source %s, but the catalog now names %s; a published version must never change, so it is not replaced",
 				rq.App.ID, r.Version, cur.SourceDigest, r.Source.Digest)
 		}
-		return cur, false, nil
+		if cur.Verify() == nil {
+			st.Same = cur
+			ok = true
+			return st, nil
+		}
+		// Files changed since they were verified: stage a fresh copy.
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-
 	archive, name := rq.From, filepath.Base(rq.From)
 	if archive == "" {
 		name = path.Base(r.Source.URL)
 		if archive, err = in.download(ctx, dir, r.Source); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		defer os.Remove(archive)
 	}
-
 	stage, err := os.MkdirTemp(dir, ".stage-")
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	defer os.RemoveAll(stage)
+	st.Dir = stage
 	in.logf("verifying and unpacking %s", name)
 	if err := Extract(archive, stage, MaxSourceBytes); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := CheckSource(stage, r); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := sealReleaseFiles(stage); err != nil {
-		return nil, false, err
+		return nil, err
 	}
+	if st.Tree, err = TreeDigest(stage); err != nil {
+		return nil, err
+	}
+	ok = true
+	return st, nil
+}
 
+// Discard deletes the staged source, if any, and releases the lock.
+func (st *Staged) Discard() {
+	if st.Dir != "" {
+		_ = removeTree(st.Dir)
+		st.Dir = ""
+	}
+	if st.unlock != nil {
+		st.unlock()
+		st.unlock = nil
+	}
+}
+
+// Activate makes a staged release the active version and releases the lock.
+// The version it replaces is kept as Previous for Rollback; the one before
+// that is deleted. ev, when not nil, is the acceptance run that justified
+// activation.
+func (in *Installer) Activate(st *Staged, ev *LocalEvaluation) (*Installed, error) {
+	defer st.Discard()
+	if st.unlock == nil {
+		return nil, errors.New("this staged release was already activated or discarded")
+	}
+	if st.Same != nil {
+		if ev == nil {
+			return st.Same, nil
+		}
+		rec := *st.Same
+		rec.Evaluation = ev
+		if err := writeJSON(filepath.Join(appDir(in.Home, st.App.ID), "installed.json"), &rec); err != nil {
+			return nil, err
+		}
+		return &rec, nil
+	}
+	r := st.Release
+	dir := appDir(in.Home, st.App.ID)
+	cur, err := Get(in.Home, st.App.ID)
+	if err != nil {
+		return nil, err
+	}
 	final := filepath.Join(dir, r.Version)
+	var prev *Installed
+	if cur != nil && cur.Current() && cur.Dir != final {
+		p := *cur
+		p.Previous = nil
+		prev = &p
+	}
 	// A leftover directory for this version that is not active is debris
-	// from an earlier failed attempt or an older install format.
+	// from an earlier failed attempt, an older install format, or the
+	// rollback copy of the same version.
 	if err := removeTree(final); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if err := os.Rename(stage, final); err != nil {
-		return nil, false, err
+	if err := os.Rename(st.Dir, final); err != nil {
+		return nil, err
 	}
+	st.Dir = ""
 	rec := &Installed{
-		ID: rq.App.ID, Version: r.Version, UnitRef: r.UnitRef, SourceDigest: r.Source.Digest,
-		ModelSource: r.Model.Source, ModelDigest: r.Model.Digest,
-		Dir: final, CatalogKey: rq.KeyID, Catalog: rq.Catalog, InstalledAt: time.Now().UTC(),
+		ID: st.App.ID, Version: r.Version, UnitRef: r.UnitRef, SourceDigest: r.Source.Digest,
+		ModelSource: r.Model.Source, ModelDigest: r.Model.Digest, ModelBytes: r.Model.Bytes,
+		Dir: final, CatalogKey: st.KeyID, Catalog: st.Catalog, InstalledAt: time.Now().UTC(),
+		Tree: st.Tree, Evaluation: ev, Previous: prev,
 	}
 	if err := writeJSON(filepath.Join(dir, "installed.json"), rec); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	// Only now that the new version is active are older ones removed.
-	if cur != nil && cur.Dir != final {
-		_ = removeTree(cur.Dir)
+	// Only now that the new version is active is anything removed: every
+	// version directory other than the active one and the one kept for
+	// rollback.
+	keep := map[string]bool{final: true}
+	if prev != nil {
+		keep[prev.Dir] = true
 	}
-	return rec, true, nil
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && !keep[p] {
+				_ = removeTree(p)
+			}
+		}
+	}
+	return rec, nil
+}
+
+// ReclaimStaging deletes stage directories and partial downloads an
+// interrupted install left behind. Call it only while holding the Hub lock,
+// or when no install can be running.
+func ReclaimStaging(home, id string) {
+	dir := appDir(home, id)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".stage-") || strings.HasPrefix(e.Name(), ".download-") {
+			_ = removeTree(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// Rollback makes the previous version active again and keeps the current one
+// as its Previous, so a rollback can itself be undone.
+func Rollback(home, id string) (*Installed, error) {
+	unlock, err := lock(Root(home))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	cur, err := Get(home, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, fmt.Errorf("%s is not installed", id)
+	}
+	if cur.Previous == nil {
+		return nil, fmt.Errorf("%s has no earlier version to go back to", id)
+	}
+	back := *cur.Previous
+	if err := back.Verify(); err != nil {
+		return nil, fmt.Errorf("the earlier version cannot be restored: %w", err)
+	}
+	now := *cur
+	now.Previous = nil
+	back.Previous = &now
+	if err := writeJSON(filepath.Join(appDir(home, id), "installed.json"), &back); err != nil {
+		return nil, err
+	}
+	return &back, nil
+}
+
+// SetEvaluation records an acceptance run against the active version.
+func SetEvaluation(home, id, version string, ev *LocalEvaluation) (*Installed, error) {
+	unlock, err := lock(Root(home))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	cur, err := Get(home, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil || cur.Version != version {
+		return nil, fmt.Errorf("%s@%s is not the active version", id, version)
+	}
+	cur.Evaluation = ev
+	if err := writeJSON(filepath.Join(appDir(home, id), "installed.json"), cur); err != nil {
+		return nil, err
+	}
+	return cur, nil
 }
 
 // CheckSource confirms an unpacked unit source is the release the signed
@@ -267,6 +580,9 @@ func CheckSource(dir string, r *Release) error {
 	}
 	if len(m.Secrets) > 0 {
 		problems = append(problems, "Hub apps need no secrets; the source declares some")
+	}
+	if _, err := appui.Load(dir); err != nil {
+		problems = append(problems, err.Error())
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("app source does not match the signed catalog: %s", strings.Join(problems, "; "))

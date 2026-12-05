@@ -234,21 +234,42 @@ type LlamaCPP struct{ bin string }
 func (l *LlamaCPP) Name() string { return "llama.cpp" }
 
 func (l *LlamaCPP) binary() string {
-	if l.bin != "" {
-		return l.bin
+	if l.bin == "" {
+		l.bin = oneShotBinary(l.findBinary())
 	}
+	return l.bin
+}
+
+// oneShotBinary returns the program that does what this backend expects of
+// llama-cli. Since late 2025 llama.cpp ships llama-cli as an interactive chat
+// interface that prints a banner and a spinner on stdout, and keeps the
+// classic one-shot program as llama-completion beside it. When that is there
+// it is the one to run; older releases have only llama-cli.
+func oneShotBinary(bin string) string {
+	if bin == "" {
+		return ""
+	}
+	base := filepath.Base(bin)
+	if base != "llama-cli" && base != "llama-cli.exe" {
+		return bin
+	}
+	sibling := filepath.Join(filepath.Dir(bin), strings.Replace(base, "llama-cli", "llama-completion", 1))
+	if info, err := os.Stat(sibling); err == nil && !info.IsDir() {
+		return sibling
+	}
+	return bin
+}
+
+func (l *LlamaCPP) findBinary() string {
 	if v := os.Getenv("NEXUSRUN_LLAMA_CLI"); v != "" {
-		l.bin = v
 		return v
 	}
 	for _, name := range []string{"llama-cli", "llama"} {
 		if p, err := exec.LookPath(name); err == nil {
-			l.bin = p
 			return p
 		}
 	}
 	if p := managedRuntimeBinary("cli"); p != "" {
-		l.bin = p
 		return p
 	}
 	// Common manual-install locations.
@@ -259,7 +280,6 @@ func (l *LlamaCPP) binary() string {
 		"/opt/homebrew/bin/llama-cli",
 	} {
 		if _, err := os.Stat(p); err == nil {
-			l.bin = p
 			return p
 		}
 	}
@@ -366,9 +386,11 @@ func (l *LlamaCPP) Probe() Capability {
 
 var (
 	rePromptEval = regexp.MustCompile(`prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens.*?([\d.]+) tokens per second`)
-	reEval       = regexp.MustCompile(`(?m)^llama_perf_context_print:\s+eval time =\s*([\d.]+) ms /\s*(\d+) runs.*?([\d.]+) tokens per second`)
-	reLoad       = regexp.MustCompile(`load time =\s*([\d.]+) ms`)
-	reTotal      = regexp.MustCompile(`total time =\s*([\d.]+) ms`)
+	// llama-completion prints common_perf_print after a timestamp; older
+	// llama-cli printed llama_perf_context_print at the start of the line.
+	reEval  = regexp.MustCompile(`(?m)(?:^|\s)(?:llama_perf_context_print|common_perf_print):\s+eval time =\s*([\d.]+) ms /\s*(\d+) runs.*?([\d.]+) tokens per second`)
+	reLoad  = regexp.MustCompile(`load time =\s*([\d.]+) ms`)
+	reTotal = regexp.MustCompile(`total time =\s*([\d.]+) ms`)
 )
 
 func (l *LlamaCPP) Generate(ctx context.Context, req Request) (*Result, error) {
@@ -411,21 +433,36 @@ func (l *LlamaCPP) Generate(ctx context.Context, req Request) (*Result, error) {
 		"--no-warmup",
 		"--no-display-prompt",
 	}
+	// The prompt carries what the person typed or attached, which may be a
+	// log full of hostnames or a document they would not share. It goes in a
+	// private file, because a command line is visible to every account on
+	// the machine. The system prompt is the unit's own text and stays an
+	// argument, which older llama.cpp builds also accept.
+	prompt := req.Prompt
+	if !req.Chat && req.System != "" {
+		// Raw completion: no template, system text simply leads.
+		prompt = req.System + "\n\n" + req.Prompt
+	}
+	promptDir, err := os.MkdirTemp("", "nexus-prompt-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(promptDir)
+	promptFile := filepath.Join(promptDir, "prompt.txt")
+	if err := os.WriteFile(promptFile, []byte(prompt), 0o600); err != nil {
+		return nil, err
+	}
+	args = append(args, "-f", promptFile)
 	if req.Chat {
 		// Single-turn conversation mode applies the model's chat
 		// template, so instruction-tuned models answer the prompt
 		// rather than autocompleting it.
-		args = append(args, "-p", req.Prompt, "--single-turn")
+		args = append(args, "--single-turn")
 		if req.System != "" {
 			args = append(args, "-sys", req.System)
 		}
 	} else {
-		// Raw completion: no template, system text simply leads.
-		prompt := req.Prompt
-		if req.System != "" {
-			prompt = req.System + "\n\n" + req.Prompt
-		}
-		args = append(args, "-p", prompt, "-no-cnv")
+		args = append(args, "-no-cnv")
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)

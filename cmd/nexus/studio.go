@@ -12,12 +12,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/verdictlayer/nexusrun/internal/hub"
 	"github.com/verdictlayer/nexusrun/internal/store"
 	"github.com/verdictlayer/nexusrun/internal/studio"
 )
 
 func newStudioCmd() *cobra.Command {
-	var addr, workspace string
+	var addr, workspace, hubCatalog string
 	var modelDirs []string
 	var noBrowser, app, quitWhenClosed, installLauncher, removeLauncher bool
 	cmd := &cobra.Command{
@@ -74,7 +75,7 @@ own window and stopping when the window is closed.`,
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return studio.Serve(ctx, studio.Options{Dir: dir, Workspace: workspace, Addr: addr, Store: s, ModelDirs: modelDirs, QuitWhenClosed: quitWhenClosed}, func(l studio.Links) {
+			return studio.Serve(ctx, studio.Options{Dir: dir, Workspace: workspace, Addr: addr, Store: s, ModelDirs: modelDirs, QuitWhenClosed: quitWhenClosed, Version: Version, HubCatalog: hubCatalog}, func(l studio.Links) {
 				fmt.Printf("NexusRun Studio → %s\nPress Ctrl+C to stop.\n", l.Token)
 				if noBrowser {
 					return
@@ -104,6 +105,7 @@ own window and stopping when the window is closed.`,
 	cmd.Flags().BoolVar(&quitWhenClosed, "quit-when-closed", false, "stop when the page is closed (for launchers that have no terminal)")
 	cmd.Flags().BoolVar(&installLauncher, "install-launcher", false, "add NexusRun Studio to the application menu (Linux) and exit")
 	cmd.Flags().BoolVar(&removeLauncher, "remove-launcher", false, "remove the application menu entry and exit")
+	cmd.Flags().StringVar(&hubCatalog, "hub-catalog", "", "Hub catalog URL or file (default: the official catalog, or $"+hub.CatalogEnv+")")
 	return cmd
 }
 

@@ -3,8 +3,9 @@
 //
 // An app is its unit source: the nexus.yaml, prompts and acceptance tests,
 // packed as a small archive. It is the same on every operating system;
-// NexusRun runs it with whatever inference engine the computer has, and the
-// model comes from Ollama, pinned by digest.
+// NexusRun runs it with whatever inference engine the computer has. The
+// model is pinned by digest and comes either from Hugging Face, downloaded
+// into the NexusRun store, or from Ollama.
 //
 // The catalog is one static JSON document plus a detached Ed25519 signature.
 // Nothing about an app is trusted until that signature verifies against a
@@ -25,9 +26,14 @@ import (
 	"strings"
 )
 
-// SchemaVersion is the catalog format this client reads. Version 1 listed
-// per-platform bundles; version 2 lists portable unit sources.
-const SchemaVersion = 2
+// SchemaVersion is the catalog format this client writes. Version 1 listed
+// per-platform bundles; version 2 lists portable unit sources with Ollama
+// models; version 3 adds Hugging Face models and each release's acceptance
+// gate. This client reads versions 2 and 3.
+const SchemaVersion = 3
+
+// minSchemaVersion is the oldest catalog format this client reads.
+const minSchemaVersion = 2
 
 // MaxCatalogBytes bounds a catalog document.
 const MaxCatalogBytes = 4 << 20
@@ -105,23 +111,39 @@ type Sample struct {
 }
 
 // Model identifies the weights a release runs. Hub apps never carry
-// them: each computer pulls the model with Ollama, and NexusRun refuses
-// weights whose digest differs from Digest.
+// them: each computer downloads the model from its origin, and NexusRun
+// refuses weights whose digest differs from Digest.
 type Model struct {
-	Name    string `json:"name"`
-	Source  string `json:"source"` // ollama:<name>:<tag>
+	Name string `json:"name"`
+	// Source is ollama:<name>:<tag>, or (schema 3)
+	// hf:<org>/<repo>@<commit>/<file>.gguf at a fixed 40-character commit.
+	Source  string `json:"source"`
 	Digest  string `json:"digest"`
-	Bytes   int64  `json:"bytes,omitempty"` // size of the weights Ollama downloads
+	Bytes   int64  `json:"bytes,omitempty"` // size of the weights
 	License string `json:"license"`
 }
+
+// IsOllama reports whether the model comes from Ollama.
+func (m *Model) IsOllama() bool { return strings.HasPrefix(m.Source, "ollama:") }
 
 // OllamaRef is the model's name:tag as Ollama knows it.
 func (m *Model) OllamaRef() string { return strings.TrimPrefix(m.Source, "ollama:") }
 
-// PullCommand is what a user runs to get the model.
+// PullCommand is what a user runs to get an Ollama model.
 func (m *Model) PullCommand() string { return "ollama pull " + m.OllamaRef() }
 
-var ollamaSourceRE = regexp.MustCompile(`^ollama:[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+// Origin names where the weights are downloaded from, for people.
+func (m *Model) Origin() string {
+	if m.IsOllama() {
+		return "Ollama"
+	}
+	return "Hugging Face"
+}
+
+var (
+	ollamaSourceRE = regexp.MustCompile(`^ollama:[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	hfSourceRE     = regexp.MustCompile(`^hf:[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}@[0-9a-f]{40}/([A-Za-z0-9][A-Za-z0-9._-]{0,127}/)*[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.gguf$`)
+)
 
 // Evaluation is the result of the release's acceptance suite on the
 // publisher's computer, copied from a saved `nexus eval` record. Anyone can
@@ -134,6 +156,11 @@ type Evaluation struct {
 	Device  string `json:"device"`
 	Host    string `json:"host,omitempty"` // os/arch it ran on
 	Record  string `json:"record,omitempty"`
+	// Schema 3: the suite's acceptance gate, repeated from the signed source
+	// so it can be shown before installing, and the cases that failed.
+	MinPassed int      `json:"minPassed,omitempty"`
+	Required  []string `json:"required,omitempty"`
+	Failed    []string `json:"failed,omitempty"`
 }
 
 // Installable reports whether a release may be installed at all.
@@ -179,8 +206,8 @@ func ParseApp(data []byte) (*App, error) {
 // Validate checks the whole catalog.
 func (c *Catalog) Validate() error {
 	var errs []string
-	if c.SchemaVersion != SchemaVersion {
-		errs = append(errs, fmt.Sprintf("schemaVersion %d is not supported (this client reads %d); update NexusRun", c.SchemaVersion, SchemaVersion))
+	if c.SchemaVersion < minSchemaVersion || c.SchemaVersion > SchemaVersion {
+		errs = append(errs, fmt.Sprintf("schemaVersion %d is not supported (this client reads %d to %d); update NexusRun", c.SchemaVersion, minSchemaVersion, SchemaVersion))
 	}
 	if c.Sequence <= 0 {
 		errs = append(errs, "sequence must be positive")
@@ -193,6 +220,16 @@ func (c *Catalog) Validate() error {
 		seen[a.ID] = true
 		for _, e := range a.validate() {
 			errs = append(errs, a.ID+": "+e)
+		}
+		if c.SchemaVersion < 3 {
+			for _, r := range a.Releases {
+				if r.Model != nil && !r.Model.IsOllama() {
+					errs = append(errs, a.ID+"@"+r.Version+": a schema 2 catalog lists only Ollama models")
+				}
+				if e := r.Evaluation; e != nil && (e.MinPassed != 0 || e.Required != nil || e.Failed != nil) {
+					errs = append(errs, a.ID+"@"+r.Version+": evaluation gates need schema 3")
+				}
+			}
 		}
 		for _, r := range a.Releases {
 			if r.Status == StatusDraft {
@@ -339,8 +376,16 @@ func (r Release) validate() []string {
 		if !digestRE.MatchString(r.Model.Digest) {
 			add("model digest must be sha256:<64 hex>")
 		}
-		if !ollamaSourceRE.MatchString(r.Model.Source) {
-			add("model source must be ollama:<name>:<tag>; Hub apps never carry model weights")
+		switch {
+		case ollamaSourceRE.MatchString(r.Model.Source):
+		case hfSourceRE.MatchString(r.Model.Source):
+			// Disk space is checked before a download starts, so the size
+			// must be known.
+			if r.Model.Bytes <= 0 {
+				add("a Hugging Face model needs its size in bytes")
+			}
+		default:
+			add("model source must be ollama:<name>:<tag> or hf:<org>/<repo>@<40-hex commit>/<file>.gguf; Hub apps never carry model weights")
 		}
 		if r.Model.Bytes < 0 {
 			add("model bytes must not be negative")
@@ -357,6 +402,12 @@ func (r Release) validate() []string {
 		e := r.Evaluation
 		if e.Suite == "" || e.Total <= 0 || e.Passed < 0 || e.Passed > e.Total || e.Backend == "" || e.Device == "" {
 			add("evaluation needs suite, backend, device and 0 <= passed <= total > 0")
+		}
+		if e.MinPassed < 0 || e.MinPassed > e.Total {
+			add("evaluation minPassed must be between 0 and total")
+		}
+		if e.Failed != nil && len(e.Failed) != e.Total-e.Passed {
+			add("evaluation lists %d failed cases, but %d of %d passed", len(e.Failed), e.Passed, e.Total)
 		}
 	}
 	return errs

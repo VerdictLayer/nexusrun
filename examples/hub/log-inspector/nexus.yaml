@@ -1,15 +1,17 @@
 apiVersion: nexusrun.dev/v1
 name: log-inspector
-version: 0.1.0
+version: 0.2.0
 description: Reads a log you give it and points at the lines that explain what went wrong
 license: Apache-2.0
 
 models:
   - id: main
-    # IBM Granite 3.1 dense 2B Instruct, Q4_K_M, Apache-2.0. Pinned by digest
-    # so a sealed build always embeds exactly these weights.
-    source: ollama:granite3.1-dense:2b
-    sha256: 5c56bb0256a2c402e95282a29bb5cb747bb805eda0e14a84b1f6c594a297ec1a
+    # IBM Granite 3.1 2B Instruct, Q4_K_M GGUF, Apache-2.0, from Hugging Face
+    # at a fixed revision. Pinned by digest: NexusRun downloads it into its
+    # own store and refuses any other bytes.
+    source: hf:bartowski/granite-3.1-2b-instruct-GGUF@e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q4_K_M.gguf
+    sha256: 774269c82fde2720ea18dcf457fb5bd028fe096139a0735f4ad59c0a270cfc9c
+    size_bytes: 1545295424
     context: 8192
     temperature: 0
 

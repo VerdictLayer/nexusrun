@@ -1,0 +1,8 @@
+2026-12-01 09:14:02 INFO  orders-api starting on :8080
+2026-12-01 09:14:03 INFO  connected to postgres at db.internal:5432
+2026-12-01 09:15:40 ERROR request POST /orders failed
+java.lang.NullPointerException: Cannot invoke "Customer.getId()" because "customer" is null
+	at com.shop.orders.OrderService.create(OrderService.java:88)
+	at com.shop.orders.OrderController.post(OrderController.java:41)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+2026-12-01 09:15:41 INFO  GET /health 200

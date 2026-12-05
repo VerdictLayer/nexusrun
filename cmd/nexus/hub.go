@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -24,9 +26,12 @@ func newHubCmd() *cobra.Command {
 		Short: "Find, install, test and run applications from the NexusRun Hub",
 		Long: `The Hub lists ready-made applications. Each one is a unit source: a nexus.yaml
 with its prompts and acceptance tests, the same on every operating system. Its
-model comes from Ollama, pinned by digest. The catalog is signed, and every
-source is checked against it before anything is unpacked or run. No account is
-needed.`,
+model is pinned by digest and downloaded from Hugging Face into the NexusRun
+store, or comes from Ollama. The catalog is signed, and every source is checked
+against it before anything is unpacked or run. No account is needed.
+
+NexusRun Studio (nexus studio) does the same from a window: browse, install
+with the inference engine and model, test, and use each app through its form.`,
 	}
 	cmd.PersistentFlags().StringVar(&catalog, "catalog", "", "catalog URL or file (default: the official catalog, or $"+hub.CatalogEnv+")")
 	cmd.PersistentFlags().BoolVar(&offline, "offline", false, "use only the catalog already verified on this computer")
@@ -53,6 +58,7 @@ needed.`,
 		newHubRemoveCmd(),
 		newHubRunCmd(),
 		newHubTestCmd(),
+		newHubRollbackCmd(),
 	)
 	return cmd
 }
@@ -103,7 +109,13 @@ func modelState(r *hub.Release) string {
 		return ""
 	}
 	if hub.LocalModel(r.Model) != nil {
+		if !r.Model.IsOllama() {
+			return "downloads " + hub.Human(r.Model.Bytes)
+		}
 		return "needs: " + r.Model.PullCommand()
+	}
+	if !r.Model.IsOllama() {
+		return "model ready"
 	}
 	return r.Model.OllamaRef() + " ready"
 }
@@ -176,7 +188,11 @@ func printRelease(r *hub.Release) {
 	fmt.Printf("Version:    %s (published %s)\n", r.Version, r.Published)
 	if r.Model != nil {
 		fmt.Printf("Model:      %s, license %s\n", r.Model.Name, r.Model.License)
-		fmt.Printf("            get it with: %s%s\n", r.Model.PullCommand(), modelSize(r.Model))
+		if r.Model.IsOllama() {
+			fmt.Printf("            get it with: %s%s\n", r.Model.PullCommand(), modelSize(r.Model))
+		} else {
+			fmt.Printf("            downloaded from Hugging Face during install%s\n", modelSize(r.Model))
+		}
 	}
 	if r.RecommendedRAMBytes > 0 {
 		fmt.Printf("Memory:     %s recommended\n", hub.Human(r.RecommendedRAMBytes))
@@ -189,6 +205,13 @@ func printRelease(r *hub.Release) {
 			host = " on " + e.Host
 		}
 		fmt.Printf("Tests:      %d/%d cases of %q passed with %s/%s%s (run them here with `%s hub test`)\n", e.Passed, e.Total, e.Suite, e.Backend, e.Device, host, binName)
+		if e.MinPassed > 0 {
+			gate := fmt.Sprintf("%d of %d", e.MinPassed, e.Total)
+			if len(e.Required) > 0 {
+				gate += ", including " + strings.Join(e.Required, ", ")
+			}
+			fmt.Printf("Gate:       %s must pass\n", gate)
+		}
 	}
 	if r.Changelog != "" {
 		fmt.Printf("Changes:    %s\n", r.Changelog)
@@ -215,16 +238,18 @@ func newHubInstallCmd(load hubLoader) *cobra.Command {
 		Use:   "install <publisher/app>[@version]",
 		Short: "Download, verify and install an application",
 		Long: `Install resolves the app to an exact version and source digest from the signed
-catalog, checks that the model it pins is in Ollama on this computer, downloads
-the source (or reads it from --from), verifies it, and only then makes it
-active. A failed or interrupted install leaves any previously installed version
-untouched.
+catalog, makes sure the model it pins is on this computer (downloading a Hugging
+Face model into the NexusRun store, after asking; an Ollama model must already
+be pulled), downloads the source (or reads it from --from), verifies it, and
+only then makes it active. A failed or interrupted install leaves any
+previously installed version untouched; the version it replaces is kept, and
+` + "`nexus hub rollback`" + ` restores it.
 
-For a computer without internet access, pull the model there, copy the source
-archive and the catalog files (catalog.v2.json and catalog.v2.json.sig) to it,
-and run:
+For a computer without internet access, copy the source archive and the catalog
+files (catalog.v3.json and catalog.v3.json.sig) to it, with the model already in
+its NexusRun store or Ollama, and run:
 
-  nexus hub install --catalog ./catalog.v2.json --from ./app.tar.gz publisher/app`,
+  nexus hub install --catalog ./catalog.v3.json --from ./app.tar.gz publisher/app`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, home, err := load(cmd)
@@ -236,8 +261,19 @@ and run:
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "install from a source archive already on this computer")
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "accept the permissions the app declares")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "accept the model download and the permissions the app declares")
 	return cmd
+}
+
+// confirm asks a yes/no question on the terminal.
+func confirm(cmd *cobra.Command, question string) (bool, error) {
+	fmt.Fprintf(cmd.OutOrStdout(), "%s [y/N] ", question)
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	line = strings.ToLower(strings.TrimSpace(line))
+	return line == "y" || line == "yes", nil
 }
 
 func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from string, yes bool) error {
@@ -261,7 +297,7 @@ func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from strin
 	}
 	fmt.Printf("%s %s\n", a.Name, r.Version)
 	fmt.Printf("  License:    %s; model %s (%s)\n", a.License, r.Model.Name, r.Model.License)
-	fmt.Printf("  Model:      %s from Ollama%s\n", r.Model.OllamaRef(), modelSize(r.Model))
+	fmt.Printf("  Model:      %s from %s%s\n", strings.TrimPrefix(r.Model.Source, "ollama:"), r.Model.Origin(), modelSize(r.Model))
 	fmt.Printf("  Source:     %s, %s\n", hub.Human(r.Source.Bytes), r.Source.Digest)
 	fmt.Printf("  Needs:      %s\n", permissions(r))
 	hw := hardware.Detect()
@@ -270,6 +306,28 @@ func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from strin
 	}
 	if (len(r.Capabilities) > 0 || len(r.Secrets) > 0) && !yes {
 		return fmt.Errorf("%s asks for the access listed above; rerun with --yes to accept it", a.ID)
+	}
+	if !r.Model.IsOllama() && hub.ModelPresent(home, r.Model) != nil {
+		if !yes {
+			ok, err := confirm(cmd, fmt.Sprintf("Download %s (%s) from Hugging Face?", r.Model.Name, hub.Human(r.Model.Bytes)))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("the app needs its model; rerun and accept the download, or pass --yes")
+			}
+		}
+		if free := hub.FreeBytes(home); free >= 0 && free < r.Model.Bytes+r.Source.Bytes {
+			return fmt.Errorf("the model needs %s and %s is free in %s", hub.Human(r.Model.Bytes), hub.Human(free), home)
+		}
+		s := &store.Store{Root: home}
+		if _, err := s.ResolveContext(cmd.Context(), r.Model.Source, r.Model.Digest, func(done, total int64) {
+			fmt.Fprintf(os.Stderr, "\r  model %s / %s", hub.Human(done), hub.Human(total))
+		}); err != nil {
+			fmt.Fprintln(os.Stderr)
+			return err
+		}
+		fmt.Fprintln(os.Stderr)
 	}
 	in := &hub.Installer{Home: home, Logf: logf, Progress: func(done, total int64) {
 		fmt.Fprintf(os.Stderr, "\r  %s / %s", hub.Human(done), hub.Human(total))
@@ -389,6 +447,29 @@ store.`,
 	}
 }
 
+func newHubRollbackCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "rollback <publisher/app>",
+		Short: "Make the previously installed version of an application active again",
+		Long: `Each install keeps the version it replaced. Rollback makes that version active
+again and keeps the current one, so running it twice switches back.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := store.Open()
+			if err != nil {
+				return err
+			}
+			id, _ := hub.SplitRef(args[0])
+			rec, err := hub.Rollback(s.Root, id)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s@%s is active again (%s is kept).\n", id, rec.Version, rec.Previous.Version)
+			return nil
+		},
+	}
+}
+
 func newHubRunCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "run <publisher/app> [-- run flags]",
@@ -444,6 +525,9 @@ func hubInstalled(cmd *cobra.Command, ref string) (*hub.Installed, error) {
 	}
 	if !rec.Current() {
 		return nil, fmt.Errorf("%s was installed by an older NexusRun; install it again with `%s hub install %s`", id, binName, id)
+	}
+	if err := rec.Verify(); err != nil {
+		return nil, err
 	}
 	// A revocation already known on this computer stops the app. One
 	// published since the catalog was last refreshed cannot be known

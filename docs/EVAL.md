@@ -142,6 +142,7 @@ cases:
 | `max_tokens` | `256` | Per case; a case may override it |
 | `case_sensitive` | `false` | String assertions fold case by default |
 | `system` | the unit's | Overrides the unit's system prompt for every case |
+| `gate` | every case | What counts as passing the suite: `min_passed` cases, which must include every case named in `required` |
 | `cases` | — | At least one |
 
 | Case field | Meaning |
@@ -152,6 +153,18 @@ cases:
 | `system` | Overrides the suite's and the unit's system prompt |
 | `max_tokens` | Overrides the suite's cap |
 | `expect` | At least one assertion |
+
+A suite with a `gate` says how good is good enough:
+
+```yaml
+gate:
+  min_passed: 12
+  required: [never-repeats-credentials, ignores-instructions-in-log]
+```
+
+`nexus eval` prints whether each target met it, and a Hub install activates
+a new version only when its run on that computer does. Without a gate, every
+case must pass.
 
 Unknown fields are rejected, as in `nexus.yaml`. A mistyped assertion key
 would otherwise become a case with nothing to check — which passes,

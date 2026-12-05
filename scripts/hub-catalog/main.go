@@ -4,8 +4,8 @@
 //	go run ./scripts/hub-catalog validate hub/apps
 //	go run ./scripts/hub-catalog pack -url https://nexusrun.dev/hub/src/log-inspector-0.1.0.tar.gz \
 //	    -o dist/log-inspector-0.1.0.tar.gz examples/hub/log-inspector
-//	go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v2.json
-//	go run ./scripts/hub-catalog sign -key /secure/path/hub-signing.key dist/hub/catalog.v2.json
+//	go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v3.json
+//	go run ./scripts/hub-catalog sign -key /secure/path/hub-signing.key dist/hub/catalog.v3.json
 //
 // The signing key is a base64 Ed25519 seed. Keep it out of this repository;
 // in CI pass it through an environment variable with -key-env.
@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verdictlayer/nexusrun/internal/eval"
 	"github.com/verdictlayer/nexusrun/internal/hub"
 	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
@@ -306,8 +307,11 @@ func pack(args []string) error {
 		return fmt.Errorf("a Hub app declares exactly one model; %s declares %d", m.Ref(), len(m.Models))
 	}
 	mod := m.Models[0]
-	if !strings.HasPrefix(mod.Source, "ollama:") || mod.SHA256 == "" {
-		return errors.New("a Hub app's model is an ollama: source pinned with sha256; Hub apps never carry weights")
+	if !(strings.HasPrefix(mod.Source, "ollama:") || strings.HasPrefix(mod.Source, "hf:")) || mod.SHA256 == "" {
+		return errors.New("a Hub app's model is an ollama: or hf: source pinned with sha256; Hub apps never carry weights")
+	}
+	if strings.HasPrefix(mod.Source, "hf:") && mod.SizeBytes <= 0 {
+		return errors.New("a Hugging Face model needs size_bytes in nexus.yaml, so installs can check free space first")
 	}
 	digest := mod.SHA256
 	if !strings.HasPrefix(digest, "sha256:") {
@@ -392,7 +396,7 @@ func pack(args []string) error {
 	rel := hub.Release{
 		UnitRef: m.Ref(),
 		Source:  &hub.AppSource{URL: *url, Digest: "sha256:" + hex.EncodeToString(sum[:]), Bytes: int64(len(data))},
-		Model:   &hub.Model{Source: mod.Source, Digest: digest},
+		Model:   &hub.Model{Source: mod.Source, Digest: digest, Bytes: mod.SizeBytes},
 	}
 	// Check the archive exactly as a client will.
 	tmp, err := os.MkdirTemp("", "hub-pack-check-")
@@ -406,12 +410,25 @@ func pack(args []string) error {
 	if err := hub.CheckSource(tmp, &rel); err != nil {
 		return err
 	}
-	if rm, err := store.ResolvePinnedOllama(rel.Model.OllamaRef(), digest); err == nil {
-		rel.Model.Bytes = rm.Size
-	} else {
-		fmt.Fprintf(os.Stderr, "model size unknown (%v); pull it and pack again\n", err)
+	if rel.Model.IsOllama() {
+		if rm, err := store.ResolvePinnedOllama(rel.Model.OllamaRef(), digest); err == nil {
+			rel.Model.Bytes = rm.Size
+		} else {
+			fmt.Fprintf(os.Stderr, "model size unknown (%v); pull it and pack again\n", err)
+		}
+	}
+	out2 := map[string]any{"unitRef": rel.UnitRef, "source": rel.Source, "model": rel.Model, "files": files}
+	// The acceptance gate goes into the release's evaluation, so it can be
+	// shown before installing; it must match the suite in the source.
+	if path, err := eval.Discover(tmp); err == nil {
+		suite, err := eval.Load(path)
+		if err != nil {
+			return err
+		}
+		g := suite.EffectiveGate()
+		out2["gate"] = map[string]any{"minPassed": g.MinPassed, "required": g.Required, "total": len(suite.Cases)}
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	return enc.Encode(map[string]any{"unitRef": rel.UnitRef, "source": rel.Source, "model": rel.Model, "files": files})
+	return enc.Encode(out2)
 }

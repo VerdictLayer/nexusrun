@@ -45,7 +45,15 @@ import (
 )
 
 //go:embed studio.html
-var page []byte
+var editorPage []byte
+
+//go:embed apps.html
+var appsPage []byte
+
+// page is the editor with the app views (Home, Hub, My Apps) added before
+// the end of its body. Both are fixed files; nothing from disk or the
+// network is ever part of the markup.
+var page = bytes.Replace(editorPage, []byte("</body>"), append(append([]byte{}, appsPage...), []byte("</body>")...), 1)
 
 const (
 	maxBody       = 1 << 20
@@ -81,6 +89,11 @@ type Options struct {
 	// ModelDirs are folders to search for models in addition to the ones saved
 	// in settings (from flags or the environment).
 	ModelDirs []string
+	// Version is this NexusRun's version, shown on the Home view.
+	Version string
+	// HubCatalog is the Hub catalog location; empty means the official one
+	// (or $NEXUSRUN_HUB_CATALOG).
+	HubCatalog string
 }
 
 // project is one folder being edited. What every project shares (the access
@@ -112,6 +125,8 @@ type shared struct {
 
 	settingsMu sync.Mutex
 	live       liveness
+
+	hub *hubState
 }
 
 // Serve runs the editor until ctx ends. onReady receives the link to open.
@@ -187,6 +202,8 @@ func Serve(ctx context.Context, o Options, onReady func(Links)) error {
 	}
 	serveCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	p.hub = newHubState(serveCtx, o.Store.Root, o.HubCatalog, o.Version)
+	defer p.hub.shutdown()
 	go func() {
 		<-serveCtx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -200,7 +217,7 @@ func Serve(ctx context.Context, o Options, onReady func(Links)) error {
 				case <-serveCtx.Done():
 					return
 				case now := <-t.C:
-					if p.live.expired(now) && !p.busy.Load() {
+					if p.live.expired(now) && !p.busy.Load() && !p.hub.busy() {
 						stop()
 						return
 					}
@@ -248,6 +265,7 @@ func (p *project) routes() http.Handler {
 	mux.HandleFunc("PUT /api/unit", p.scoped((*project).putUnit))
 	mux.HandleFunc("PUT /api/layout", p.scoped((*project).putLayout))
 	mux.HandleFunc("POST /api/run", p.scoped((*project).run))
+	p.hubRoutes(mux)
 	return mux
 }
 

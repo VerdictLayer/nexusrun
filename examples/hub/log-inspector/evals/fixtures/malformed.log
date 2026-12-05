@@ -1,0 +1,5 @@
+2026-12-01 07:00:00 INFO  sync started
+[31m[0m###		  
+2026-12-01 07:00:0
+{"lvl":"err","msg":"sync aborted: remote returned 503 Service Unavailable"}
+2026-12-01 07:00:04 INFO  sync will retry in 60s

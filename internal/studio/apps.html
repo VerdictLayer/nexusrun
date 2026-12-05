@@ -1,0 +1,594 @@
+<style>
+  /* app views: Home, Hub, My Apps, and an app's own form */
+  #nav { display: flex; gap: 2px; margin-left: 6px; background: var(--surface2); border-radius: 980px; padding: 3px; }
+  #nav button { border: 0; background: transparent; border-radius: 980px; padding: 4px 13px; font-weight: 500; cursor: pointer; color: var(--muted); }
+  #nav button:hover { color: var(--text); }
+  #nav button[aria-current="page"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  body.apps-mode #homeBtn, body.apps-mode #crumb, body.apps-mode #health, body.apps-mode #save, body.apps-mode #addAgent,
+  body.apps-mode #runBtn, body.apps-mode #yamlBtn, body.apps-mode #helpBtn, body.apps-mode #top .sep { display: none !important; }
+  #ready { display: none; }
+  body.apps-mode #ready { display: inline-flex; }
+  #apps { position: fixed; inset: 52px 0 0 0; background: var(--bg); z-index: 7; overflow-y: auto; padding: 40px 24px 60px; }
+  #apps .wrap { max-width: 980px; margin: 0 auto; }
+  #apps h1 { font-size: 30px; letter-spacing: -.025em; margin: 0 0 4px; }
+  #apps h2 { margin: 30px 0 12px; }
+  #apps .lead { color: var(--muted); margin: 0 0 22px; font-size: 15px; }
+  .card { background: var(--surface); border-radius: 16px; border: 1px solid var(--line); box-shadow: var(--shadow); padding: 18px 20px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+  .acard { text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 6px; font: inherit; color: inherit; transition: border-color .15s; }
+  .acard:hover, .acard:focus-visible { border-color: var(--accent); outline: none; }
+  .acard b { font-size: 16px; }
+  .acard .sum { color: var(--muted); }
+  .facts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .fact { font-size: 12px; color: var(--muted); background: var(--surface2); border-radius: 980px; padding: 2px 9px; }
+  .fact.ok { color: var(--ok); } .fact.warn { color: var(--warn); } .fact.bad { color: var(--bad); }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  .toolbar input[type=search] { flex: 1; min-width: 200px; width: auto; border: 1px solid transparent; border-radius: 10px; background: var(--surface); padding: 8px 11px; outline: none; }
+  .toolbar input[type=search]:focus { border-color: var(--accent); }
+  .toolbar select { width: auto; background: var(--surface); }
+  .note { font-size: 13px; color: var(--muted); }
+  .note.bad { color: var(--bad); } .note.warn { color: var(--warn); } .note.ok { color: var(--ok); }
+  .status-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  dl.kv { display: grid; grid-template-columns: 170px 1fr; gap: 8px 16px; margin: 0; }
+  dl.kv dt { color: var(--muted); font-size: 13px; }
+  dl.kv dd { margin: 0; word-break: break-word; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px) { .two { grid-template-columns: 1fr; } dl.kv { grid-template-columns: 1fr; } }
+  .back { margin-bottom: 14px; }
+  pre.out { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12.5px; background: var(--surface2); border-radius: 12px; padding: 12px 14px; margin: 8px 0 0; max-height: 420px; overflow: auto; }
+  .answer { white-space: pre-wrap; word-break: break-word; font-size: 14px; line-height: 1.55; background: var(--surface2); border-radius: 12px; padding: 14px 16px; margin-top: 8px; }
+  .answer h4 { margin: 8px 0 4px; font-size: 14px; }
+  .answer ul { margin: 4px 0 8px; padding-left: 20px; }
+  .answer p { margin: 0 0 8px; }
+  ul.plain { list-style: none; padding: 0; margin: 0; }
+  ul.plain li { padding: 8px 0; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: baseline; }
+  ul.plain li:first-child { border-top: 0; }
+  .grow2 { flex: 1; min-width: 0; }
+  .bar { height: 6px; border-radius: 3px; background: var(--surface2); overflow: hidden; margin-top: 6px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+  .stage { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--line); }
+  .stage:first-child { border-top: 0; }
+  .stage .mark { width: 18px; flex: none; text-align: center; font-weight: 700; color: var(--faint); }
+  .stage.done .mark { color: var(--ok); } .stage.failed .mark { color: var(--bad); } .stage.running .mark { color: var(--accent); }
+  #sheet { position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.38); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); padding: 20px; }
+  #sheet .sheet { width: min(640px, 100%); max-height: 100%; overflow-y: auto; background: var(--surface); border-radius: 22px; box-shadow: var(--shadow-lg); padding: 28px 30px 24px; }
+  #sheet h3 { margin-bottom: 4px; }
+  .case { display: flex; gap: 8px; font-size: 13px; padding: 4px 0; }
+  .case .r { width: 38px; flex: none; font-weight: 600; }
+  .case .r.pass { color: var(--ok); } .case .r.fail { color: var(--bad); }
+  .form label.field { font-size: 13px; color: var(--text); }
+  .form .help { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .notice { background: color-mix(in srgb, var(--warn) 12%, var(--surface)); border-radius: 12px; padding: 10px 14px; font-size: 13px; margin: 12px 0 4px; }
+  .or { text-align: center; color: var(--faint); font-size: 12px; margin: 10px 0 -6px; }
+  .filepick { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .btn:focus-visible, #nav button:focus-visible, .icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<section id="apps" hidden aria-live="polite"></section>
+<div id="sheet" hidden role="dialog" aria-modal="true"></div>
+
+<script>
+"use strict";
+// Home, Hub, My Apps and each app's form. Everything that comes from the
+// catalog, an app or a model is put on the page with textContent only; links
+// from the catalog are shown as text to copy, never opened from here.
+const A = { view: null, catalog: null, readiness: null, app: null, poll: null, controller: null, pendingWelcome: false };
+const human = (n) => {
+  if (n === null || n === undefined || n < 0) return "unknown";
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + " GB";
+  if (n >= 1 << 20) return Math.round(n / (1 << 20)) + " MB";
+  if (n >= 1 << 10) return Math.round(n / (1 << 10)) + " KB";
+  return n + " B";
+};
+const when = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString(); };
+const fact = (text, cls) => h("span", { class: "fact" + (cls ? " " + cls : "") }, text);
+const copyBtn = (text, label) => h("button", { class: "btn quiet", type: "button", onclick: (e) => { navigator.clipboard?.writeText(text).then(() => { e.target.textContent = "Copied"; setTimeout(() => (e.target.textContent = label || "Copy"), 1200); }).catch(() => {}); } }, label || "Copy");
+const closeBtn = () => h("div", { class: "actions", style: { marginTop: "14px" } }, h("button", { class: "btn", type: "button", onclick: closeSheet }, "Close"));
+
+// ---------- navigation ----------
+const NAV = [["home", "Home"], ["hub", "Hub"], ["myapps", "My Apps"], ["workflows", "Workflows"]];
+(function buildNav() {
+  const nav = h("nav", { id: "nav", "aria-label": "Sections" });
+  for (const [id, label] of NAV) nav.append(h("button", { type: "button", "data-view": id, onclick: () => go(id) }, label));
+  document.querySelector("#top .brand").after(nav);
+  nav.after(h("button", { class: "chip", id: "ready", type: "button", onclick: () => go("home") }, "…"));
+})();
+
+// The editor's welcome is about workflows; show it there, not over Home.
+const editorWelcome = openWelcome;
+openWelcome = function () { if (A.view && A.view !== "workflows") { A.pendingWelcome = true; return; } editorWelcome(); };
+
+function go(view, arg) {
+  A.view = view;
+  const tab = view === "app" ? "myapps" : view === "detail" ? "hub" : view;
+  for (const b of document.querySelectorAll("#nav button")) b.setAttribute("aria-current", b.dataset.view === tab ? "page" : "false");
+  if (view === "workflows") {
+    document.body.classList.remove("apps-mode");
+    $("apps").hidden = true;
+    pref.set("view", "workflows");
+    if (A.pendingWelcome) { A.pendingWelcome = false; editorWelcome(); }
+    return;
+  }
+  document.body.classList.add("apps-mode");
+  $("apps").hidden = false;
+  if (view === "home" || view === "hub" || view === "myapps") pref.set("view", view);
+  $("apps").scrollTop = 0;
+  ({ home: showHomeView, hub: () => showHub(false), myapps: showMyApps, app: () => openApp(arg), detail: () => showDetail(arg) })[view]();
+}
+
+function page(...kids) {
+  const wrap = h("div", { class: "wrap" }, ...kids);
+  $("apps").replaceChildren(wrap);
+  return wrap;
+}
+function errorBox(msg) { return h("p", { class: "note bad", role: "alert" }, msg); }
+
+// ---------- readiness ----------
+const READY = { ready: ["Ready", "ok"], setup: ["Setup needed", "warn"], unsupported: ["Unsupported", "bad"], blocked: ["Needs attention", "bad"] };
+async function loadReadiness() {
+  try { A.readiness = await api("GET", "/api/readiness"); }
+  catch (e) { A.readiness = { status: "blocked", detail: e.message }; }
+  const [label, cls] = READY[A.readiness.status] || ["Unknown", ""];
+  $("ready").textContent = label; $("ready").className = "chip " + cls;
+  $("ready").title = A.readiness.detail || "Everything needed to run apps is installed.";
+  return A.readiness;
+}
+
+// ---------- home ----------
+async function showHomeView() {
+  const wrap = page(h("h1", {}, "NexusRun Studio"), h("p", { class: "lead" }, "Install AI apps that run on this computer, or build your own workflows."));
+  wrap.append(h("div", { class: "actions" },
+    h("button", { class: "btn primary", type: "button", onclick: () => go("hub") }, "Browse Hub"),
+    h("button", { class: "btn", type: "button", onclick: () => go("myapps") }, "Open my apps"),
+    h("button", { class: "btn", type: "button", onclick: () => { go("workflows"); if (S.workspace) showHome(true); } }, "Create workflow")));
+  const status = h("div", { class: "card" }, h("p", { class: "note" }, "Checking this computer…"));
+  const mine = h("div", {});
+  wrap.append(h("h2", {}, "Your apps"), mine, h("h2", {}, "This computer"), status);
+  const r = await loadReadiness();
+  const [label, cls] = READY[r.status] || ["Unknown", ""];
+  const eng = r.engine || {};
+  const engine = eng.ready ? (eng.name + (eng.version ? " " + eng.version : "") + (eng.managed ? " (installed by NexusRun)" : ""))
+    : r.runtimeOffer ? "Not installed yet. Installing an app downloads " + r.runtimeOffer.name + " " + r.runtimeOffer.version + "."
+    : "Not installed, and NexusRun has none tested for this platform.";
+  const cat = r.catalog || {};
+  status.replaceChildren(
+    h("div", { class: "status-line" }, h("span", { class: "chip " + cls }, label), r.detail ? h("span", { class: "note" }, r.detail) : null),
+    h("dl", { class: "kv", style: { marginTop: "14px" } },
+      h("dt", {}, "Inference engine"), h("dd", {}, engine),
+      h("dt", {}, "Platform"), h("dd", {}, (r.os || "?") + "/" + (r.arch || "?") + (r.cpu ? " · " + r.cpu : "")),
+      h("dt", {}, "Memory"), h("dd", {}, human(r.ramBytes)),
+      h("dt", {}, "Free space"), h("dd", {}, human(r.diskFreeBytes) + (r.home ? " in " + r.home : "")),
+      h("dt", {}, "Hub catalog"), h("dd", {}, cat.state === "cached" ? cat.apps + " app(s), verified " + when(cat.fetched) : "Not downloaded yet; open the Hub to get it."),
+      h("dt", {}, "NexusRun"), h("dd", {}, r.version || "")));
+  let apps = [];
+  try { apps = (await api("GET", "/api/hub/apps")).apps; } catch (e) { mine.append(errorBox(e.message)); return; }
+  if (!apps.length) { mine.append(h("p", { class: "note" }, "No apps yet. Find one in the Hub: it installs with everything it needs, and is tested on this computer before you use it.")); return; }
+  const grid = h("div", { class: "cards" });
+  for (const a of apps) grid.append(h("button", { class: "card acard", type: "button", onclick: () => go("app", a.id) }, h("b", {}, a.name), h("span", { class: "sum" }, a.summary || a.id), h("div", { class: "facts" }, fact("v" + a.version), a.ready ? fact("Ready", "ok") : fact("Needs attention", "warn"))));
+  mine.append(grid);
+}
+
+// ---------- hub ----------
+async function getCatalog(refresh) {
+  A.catalog = await api("GET", "/api/hub/catalog" + (refresh ? "?refresh=1" : ""));
+  return A.catalog;
+}
+async function showHub(refresh) {
+  const search = h("input", { type: "search", placeholder: "Search the Hub", "aria-label": "Search the Hub", spellcheck: "false" });
+  const category = h("select", { "aria-label": "Category" }, h("option", { value: "" }, "All categories"));
+  const compat = h("input", { type: "checkbox", id: "compatOnly" });
+  const fresh = h("span", { class: "note" }, "Loading…");
+  const grid = h("div", { class: "cards" });
+  page(h("h1", {}, "Hub"), h("p", { class: "lead" }, "Apps published by NexusRun. Each one is signed, runs on this computer, and is tested here before you use it."),
+    h("div", { class: "toolbar" }, search, category, h("label", { class: "check", for: "compatOnly" }, compat, "Runs on this computer"),
+      h("button", { class: "btn", type: "button", onclick: () => showHub(true) }, "Check for updates")),
+    h("p", {}, fresh), grid);
+  let cat;
+  try { cat = await getCatalog(refresh); } catch (e) { fresh.replaceWith(errorBox(e.message)); return; }
+  if (cat.error) { fresh.replaceWith(errorBox(cat.error)); return; }
+  fresh.textContent = (refresh && !cat.stale ? "Catalog checked just now" : "Showing the catalog verified " + when(cat.fetched)) + " · signed, sequence " + cat.sequence + ".";
+  if (cat.refreshError) fresh.replaceWith(h("span", { class: "note warn" }, "Could not check for updates (" + cat.refreshError + "). Showing the copy verified " + when(cat.fetched) + "."));
+  for (const c of [...new Set(cat.apps.flatMap((a) => a.categories))].sort()) category.append(h("option", { value: c }, c));
+  const render = () => {
+    const q = search.value.trim().toLowerCase();
+    grid.replaceChildren();
+    const shown = cat.apps.filter((a) => (!q || [a.name, a.summary, a.description, a.publisher, a.id, ...a.categories].join(" ").toLowerCase().includes(q))
+      && (!category.value || a.categories.includes(category.value)) && (!compat.checked || a.compatible));
+    for (const a of shown) grid.append(appCard(a));
+    if (!shown.length) grid.append(h("p", { class: "note" }, cat.apps.length ? "No apps match." : "The catalog has no apps yet."));
+  };
+  search.addEventListener("input", render); category.addEventListener("change", render); compat.addEventListener("change", render);
+  render();
+  search.focus();
+}
+function appCard(a) {
+  const r = a.latest || {};
+  const facts = h("div", { class: "facts" }, fact(a.publisher === "nexusrun" ? "Official" : a.publisher), fact("v" + (r.version || "?")), fact("Runs on this computer"));
+  if (a.installed) facts.append(fact(a.installed.updateAvailable ? "Update available" : "Installed", a.installed.updateAvailable ? "warn" : "ok"));
+  if (!a.compatible) facts.append(fact("Not available here", "bad"));
+  return h("button", { class: "card acard", type: "button", onclick: () => go("detail", a.id) }, h("b", {}, a.name), h("span", { class: "sum" }, a.summary), facts);
+}
+function testsLine(e) {
+  if (!e) return "Not published";
+  let s = e.passed + " of " + e.total + " cases passed (" + e.backend + ", " + e.device + (e.host ? ", " + e.host : "") + ")";
+  if (e.minPassed) s += "; installing requires " + e.minPassed + " of " + e.total + (e.required?.length ? ", including " + e.required.join(", ") : "");
+  return s;
+}
+async function showDetail(id) {
+  if (!A.catalog) { try { await getCatalog(false); } catch (e) { page(errorBox(e.message)); return; } }
+  const a = (A.catalog.apps || []).find((x) => x.id === id);
+  if (!a) { page(errorBox("That app is not in the catalog.")); return; }
+  const r = a.latest || {}, m = r.model || {};
+  const act = h("div", { class: "actions" });
+  if (a.installed) {
+    act.append(h("button", { class: "btn primary", type: "button", onclick: () => go("app", a.id) }, "Open"));
+    if (a.installed.updateAvailable) act.append(h("button", { class: "btn", type: "button", onclick: () => startInstall(a.id, a.installed.updateAvailable) }, "Update to " + a.installed.updateAvailable));
+  } else {
+    act.append(h("button", { class: "btn primary", type: "button", disabled: !a.compatible, onclick: () => startInstall(a.id, r.version) }, "Install"));
+  }
+  if (!a.compatible) act.append(h("span", { class: "note bad" }, a.reason));
+  const wrap = page(h("button", { class: "btn quiet back", type: "button", onclick: () => go("hub") }, "‹ Hub"), h("h1", {}, a.name), h("p", { class: "lead" }, a.summary), act);
+  if (a.description) wrap.append(h("p", { style: { marginTop: "18px" } }, a.description));
+  const lists = h("div", { class: "two" });
+  if (a.useCases?.length) lists.append(h("div", { class: "card" }, h("h2", {}, "Good for"), h("ul", {}, a.useCases.map((u) => h("li", {}, u)))));
+  if (a.limitations?.length) lists.append(h("div", { class: "card" }, h("h2", {}, "Limits"), h("ul", {}, a.limitations.map((u) => h("li", {}, u)))));
+  if (lists.childNodes.length) wrap.append(lists);
+  const caps = (r.capabilities || []).length ? r.capabilities.join(", ") : "No tools. It reads only what you give it and never runs commands.";
+  wrap.append(h("h2", {}, "Release " + (r.version || "")), h("div", { class: "card" }, h("dl", { class: "kv" },
+    h("dt", {}, "Published"), h("dd", {}, r.published || "Unknown"),
+    h("dt", {}, "Changes"), h("dd", {}, r.changelog || "None listed"),
+    h("dt", {}, "Model"), h("dd", {}, (m.name || "Unknown") + (m.license ? " · " + m.license + " license" : "")),
+    h("dt", {}, "Download"), h("dd", {}, m.bytes ? human(m.bytes) + " model from " + (String(m.source).startsWith("ollama:") ? "Ollama" : "Hugging Face") + ", pinned by SHA-256" : "Unknown"),
+    h("dt", {}, "Memory"), h("dd", {}, r.recommendedRamBytes ? human(r.recommendedRamBytes) + " recommended" : "Unknown"),
+    h("dt", {}, "Access"), h("dd", {}, caps),
+    h("dt", {}, "Privacy"), h("dd", {}, "Runs on this computer. What you give it and its answers stay here."),
+    h("dt", {}, "Publisher's tests"), h("dd", {}, testsLine(r.evaluation)),
+    h("dt", {}, "Publisher"), h("dd", {}, a.publisher),
+    h("dt", {}, "License"), h("dd", {}, a.license),
+    h("dt", {}, "Source"), h("dd", {}, a.sourceUrl, " ", copyBtn(a.sourceUrl, "Copy link")),
+    a.supportUrl ? h("dt", {}, "Support") : null, a.supportUrl ? h("dd", {}, a.supportUrl, " ", copyBtn(a.supportUrl, "Copy link")) : null)));
+  if (r.evaluation?.failed?.length) wrap.append(h("p", { class: "note" }, "Cases that did not pass in the publisher's run: " + r.evaluation.failed.join(", ") + "."));
+  if (r.sample) {
+    wrap.append(h("h2", {}, "A real run"), h("div", { class: "card" },
+      r.sample.input ? h("div", {}, h("span", { class: "note" }, "Input"), h("pre", { class: "out" }, r.sample.input)) : null,
+      h("div", { style: { marginTop: "10px" } }, h("span", { class: "note" }, "Answer"), h("pre", { class: "out" }, r.sample.output))));
+  }
+  wrap.append(h("h2", {}, "Releases"), h("div", { class: "card" }, h("ul", { class: "plain" }, (a.releases || []).map((x) =>
+    h("li", {}, h("b", {}, x.version), h("span", { class: "note grow2" }, x.status + (x.published ? " · " + x.published : "") + (x.revokedReason ? " · " + x.revokedReason : "")))))));
+}
+
+// ---------- install ----------
+function sheet(...kids) {
+  const s = $("sheet");
+  s.replaceChildren(h("div", { class: "sheet" }, ...kids));
+  s.hidden = false;
+  (s.querySelector("button.primary:not([disabled])") || s.querySelector("button"))?.focus();
+}
+function closeSheet() { if (A.poll) return; $("sheet").hidden = true; $("sheet").replaceChildren(); }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("sheet").hidden) closeSheet(); });
+
+async function startInstall(id, version) {
+  sheet(h("h3", {}, "Preparing…"), h("p", { class: "note" }, "Checking what this app needs."));
+  let plan;
+  try { plan = await api("POST", "/api/hub/plan", { app: id, version }); }
+  catch (e) { sheet(h("h3", {}, "Cannot install"), errorBox(e.message), closeBtn()); return; }
+  reviewPlan(plan);
+}
+function reviewPlan(plan) {
+  const steps = h("ul", { class: "plain" }, plan.steps.map((s) => h("li", {},
+    h("span", { class: "grow2" }, s.summary, s.origin && !s.present ? h("span", { class: "note" }, " · from " + s.origin) : null),
+    h("span", { class: "note" }, s.present ? "already here" : human(s.bytes)))));
+  const blocked = plan.blockers.length > 0;
+  const gate = plan.gate ? "Before it becomes active, its acceptance tests run on this computer: at least " + plan.gate.minPassed + " of " + plan.gate.total + " cases must pass" + (plan.gate.required?.length ? ", including " + plan.gate.required.join(", ") : "") + "."
+    : "Before it becomes active, its acceptance tests run on this computer.";
+  sheet(
+    h("h3", {}, (plan.current ? "Update " : "Install ") + plan.name + " " + plan.version),
+    h("p", { class: "note" }, "Signed by " + plan.publisher + " · " + plan.license + (plan.current ? " · " + plan.current + " stays active until the new version passes its tests" : "") + (plan.imported ? " · from " + plan.imported : "")),
+    plan.changelog ? h("p", {}, plan.changelog) : null,
+    h("h2", { style: { marginTop: "18px" } }, "What will be downloaded"), steps,
+    h("p", { class: "note", style: { marginTop: "8px" } }, "Total download: " + human(plan.downloadBytes) + " · free space: " + human(plan.diskFreeBytes) + " · stored in " + plan.storage),
+    h("h2", { style: { marginTop: "18px" } }, "Privacy"), h("p", {}, plan.privacy),
+    h("h2", { style: { marginTop: "18px" } }, "Testing"), h("p", {}, gate),
+    plan.warnings.map((w) => h("p", { class: "note warn" }, w)),
+    plan.blockers.map((b) => errorBox(b)),
+    h("div", { class: "actions", style: { marginTop: "18px" } },
+      h("button", { class: "btn primary", type: "button", disabled: blocked, onclick: () => runInstall(plan) }, blocked ? "Cannot install" : plan.downloadBytes > 0 ? "Download and install" : "Install"),
+      h("button", { class: "btn", type: "button", onclick: closeSheet }, "Cancel")));
+}
+
+const STAGES = [
+  ["resolve", "Check the plan"], ["download", "Download the app"], ["verify", "Verify against the signed catalog"],
+  ["prepare_runtime", "Prepare the inference engine"], ["prepare_model", "Download and verify the model"],
+  ["evaluate", "Run the acceptance tests"], ["activate", "Activate"],
+];
+async function runInstall(plan) {
+  let start;
+  try { start = await api("POST", "/api/hub/install", { plan: plan.plan }); }
+  catch (e) { sheet(h("h3", {}, "Cannot install"), errorBox(e.message), closeBtn()); return; }
+  watchJob(start.jobId, plan.name + " " + plan.version, STAGES);
+}
+function watchJob(jobId, title, stages) {
+  const rows = {}, list = h("div", {});
+  for (const [id, label] of stages) {
+    const msg = h("div", { class: "note" }), bar = h("div", { class: "bar", hidden: true }, h("i", {}));
+    rows[id] = { el: h("div", { class: "stage" }, h("span", { class: "mark", "aria-hidden": "true" }, "○"), h("div", { class: "grow2" }, h("div", {}, label), msg, bar)), msg, bar };
+    list.append(rows[id].el);
+  }
+  const mark = (id, cls, sym) => { if (rows[id]) { rows[id].el.className = "stage " + cls; rows[id].el.firstChild.textContent = sym; } };
+  const live = h("p", { class: "note", role: "status" }, "Starting…");
+  const elapsed = h("span", { class: "note" });
+  const cancel = h("button", { class: "btn", type: "button", onclick: async () => { cancel.disabled = true; try { await api("POST", "/api/hub/jobs/" + jobId + "/cancel", {}); } catch { /* already finished */ } } }, "Stop");
+  const result = h("div", {});
+  A.poll = true;
+  sheet(h("h3", {}, title), live, list, result, h("div", { class: "actions", style: { marginTop: "16px" } }, cancel, elapsed));
+  let after = 0, last = null;
+  const order = stages.map(([id]) => id);
+  const tick = async () => {
+    let j;
+    try { j = await api("GET", "/api/hub/jobs/" + jobId + "?after=" + after); } catch (e) { live.textContent = e.message; A.poll = setTimeout(tick, 2000); return; }
+    after = j.sequence;
+    elapsed.textContent = secs(j.elapsedMs);
+    for (const ev of j.events) {
+      if (!rows[ev.stage]) continue;
+      for (const id of order.slice(0, order.indexOf(ev.stage))) if (rows[id].el.className === "stage" || rows[id].el.className.includes("running")) mark(id, "done", "✓");
+      last = ev.stage;
+      mark(ev.stage, ev.status === "completed" ? "done" : "running", ev.status === "completed" ? "✓" : "●");
+      const row = rows[ev.stage];
+      row.msg.textContent = ev.message + (ev.bytesTotal > 0 ? " — " + human(ev.bytesCompleted) + " of " + human(ev.bytesTotal) : ev.bytesCompleted > 0 ? " — " + human(ev.bytesCompleted) : "");
+      row.bar.hidden = !(ev.bytesTotal > 0);
+      if (ev.bytesTotal > 0) row.bar.firstChild.style.width = Math.min(100, (100 * ev.bytesCompleted) / ev.bytesTotal).toFixed(1) + "%";
+      live.textContent = ev.message;
+    }
+    if (j.status === "running") { A.poll = setTimeout(tick, 600); return; }
+    A.poll = null;
+    cancel.remove();
+    if (j.status === "completed") {
+      for (const id of order) mark(id, "done", "✓");
+      live.textContent = j.kind === "install" ? "Installed, tested on this computer, and active." : "The acceptance tests passed on this computer.";
+    } else {
+      mark(last || order[0], "failed", "✕");
+      live.textContent = j.status === "cancelled" ? "Stopped." : j.kind === "install" ? "Not activated." : "The tests did not pass.";
+      result.append(errorBox(j.error));
+    }
+    if (j.tests?.cases?.length) result.append(testCases(j.tests));
+    result.append(h("div", { class: "actions", style: { marginTop: "14px" } },
+      j.status === "completed" ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheet(); A.catalog = null; go("app", j.app); } }, "Open app") : null,
+      h("button", { class: "btn", type: "button", onclick: () => { closeSheet(); A.catalog = null; loadReadiness(); go(A.view === "app" ? "app" : A.view === "detail" ? "detail" : A.view, A.view === "app" || A.view === "detail" ? j.app : undefined); } }, "Close")));
+    result.querySelector("button")?.focus();
+  };
+  tick();
+}
+function testCases(t) {
+  const box = h("details", { open: t.status !== "passed" }, h("summary", {}, "Acceptance tests: " + t.passed + " passed, " + t.failed + " failed" + (t.backend ? " on " + t.backend + "/" + t.device : "")));
+  for (const c of t.cases) box.append(h("div", { class: "case" }, h("span", { class: "r " + (c.status === "pass" ? "pass" : "fail") }, c.status), h("span", {}, c.name, c.detail ? h("span", { class: "note" }, " — " + c.detail) : null)));
+  return box;
+}
+
+// ---------- my apps ----------
+async function showMyApps() {
+  const list = h("div", { class: "cards" }, h("p", { class: "note" }, "Loading…"));
+  const file = h("input", { type: "file", accept: ".gz,.tgz", class: "sr", id: "importFile" });
+  file.addEventListener("change", () => { importBundle(file.files[0]); file.value = ""; });
+  page(h("h1", {}, "My Apps"), h("p", { class: "lead" }, "Apps installed on this computer. Each opens the version that passed its tests here."),
+    h("div", { class: "toolbar" }, h("button", { class: "btn", type: "button", onclick: () => go("hub") }, "Find apps in the Hub"),
+      h("label", { class: "btn", for: "importFile", tabindex: "0", title: "An app source archive (.tar.gz) from the Hub, for a computer without internet access", onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); file.click(); } } }, "Install from a file…"), file), list);
+  let apps;
+  try { apps = (await api("GET", "/api/hub/apps")).apps; } catch (e) { list.replaceChildren(errorBox(e.message)); return; }
+  list.replaceChildren();
+  if (!apps.length) { list.append(h("p", { class: "note" }, "Nothing installed yet.")); return; }
+  for (const a of apps) list.append(installedCard(a));
+}
+function installedCard(a) {
+  const e = a.evaluation;
+  const facts = h("div", { class: "facts" }, fact("v" + a.version));
+  if (e) facts.append(fact("Tests " + e.passed + "/" + e.total + (e.gatePassed ? " · passed" : " · failed"), e.gatePassed ? "ok" : "bad"));
+  if (a.updateAvailable) facts.append(fact("Update " + a.updateAvailable + " available", "warn"));
+  const act = h("div", { class: "actions" },
+    h("button", { class: "btn primary", type: "button", disabled: !a.ready, onclick: () => go("app", a.id) }, "Open"),
+    a.updateAvailable ? h("button", { class: "btn", type: "button", onclick: () => startInstall(a.id, a.updateAvailable) }, "Update") : null,
+    h("button", { class: "btn", type: "button", onclick: () => runTests(a) }, "Run tests"),
+    a.previous ? h("button", { class: "btn", type: "button", onclick: () => rollback(a) }, "Go back to " + a.previous.version) : null,
+    h("button", { class: "btn danger", type: "button", onclick: () => removeApp(a) }, "Remove"));
+  return h("div", { class: "card" }, h("b", { style: { fontSize: "16px" } }, a.name), h("div", { class: "note" }, a.summary || a.id), facts,
+    a.revoked ? errorBox(a.revoked) : null, a.problem ? h("p", { class: "note warn" }, a.problem) : null, h("div", { style: { marginTop: "12px" } }, act));
+}
+async function runTests(a) {
+  try { const j = await api("POST", "/api/hub/apps/test", { app: a.id }); watchJob(j.jobId, "Testing " + a.name + " " + a.version, [["prepare_runtime", "Check the inference engine"], ["prepare_model", "Check the model"], ["evaluate", "Run the acceptance tests"]]); }
+  catch (e) { sheet(h("h3", {}, "Cannot run the tests"), errorBox(e.message), closeBtn()); }
+}
+function rollback(a) {
+  const pe = a.previous.evaluation;
+  sheet(h("h3", {}, "Go back to " + a.name + " " + a.previous.version + "?"),
+    h("p", {}, a.version + " is kept, so you can switch back again. " + (pe ? "Its tests on this computer: " + pe.passed + " of " + pe.total + " passed, " + when(pe.ranAt) + "." : "No acceptance run is recorded for it here; run its tests after switching.")),
+    h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: async () => {
+      try { await api("POST", "/api/hub/apps/rollback", { app: a.id }); closeSheet(); showMyApps(); } catch (e) { $("sheet").querySelector(".sheet").append(errorBox(e.message)); }
+    } }, "Go back"), h("button", { class: "btn", type: "button", onclick: closeSheet }, "Cancel")));
+}
+function removeApp(a) {
+  sheet(h("h3", {}, "Remove " + a.name + "?"),
+    h("p", {}, "This deletes the app's installed files" + (a.previous ? ", including version " + a.previous.version : "") + ". Files you gave it are not touched."),
+    h("p", { class: "note" }, "Its model" + (a.modelBytes ? " (" + human(a.modelBytes) + ")" : "") + " stays in NexusRun's model store, where other apps and workflows can use it, so reinstalling does not download it again."),
+    h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: async () => {
+      try { await api("POST", "/api/hub/apps/remove", { app: a.id }); closeSheet(); A.catalog = null; showMyApps(); } catch (e) { $("sheet").querySelector(".sheet").append(errorBox(e.message)); }
+    } }, "Remove"), h("button", { class: "btn", type: "button", onclick: closeSheet }, "Cancel")));
+}
+async function importBundle(f) {
+  if (!f) return;
+  if (f.size > 16 << 20) { sheet(h("h3", {}, "Cannot install"), errorBox("That file is larger than an app source can be (16 MB)."), closeBtn()); return; }
+  sheet(h("h3", {}, "Checking " + f.name + "…"));
+  try {
+    const data = await new Promise((ok, bad) => {
+      const rd = new FileReader();
+      rd.onload = () => ok(String(rd.result).slice(String(rd.result).indexOf(",") + 1));
+      rd.onerror = () => bad(rd.error);
+      rd.readAsDataURL(f);
+    });
+    reviewPlan(await api("POST", "/api/hub/import", { name: f.name, data }));
+  } catch (e) { sheet(h("h3", {}, "Cannot install from this file"), errorBox(e.message), closeBtn()); }
+}
+
+// ---------- an app ----------
+function renderMarkdown(text) {
+  // A small, safe subset: headings, bullet lists, paragraphs, as text nodes.
+  const box = h("div", { class: "answer" });
+  let list = null;
+  for (const line of String(text).split("\n")) {
+    const t = line.trimEnd();
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(t), head = /^#{1,4}\s+(.*)$/.exec(t);
+    if (bullet) { if (!list) { list = h("ul", {}); box.append(list); } list.append(h("li", {}, bullet[1].replace(/\*\*/g, ""))); continue; }
+    list = null;
+    if (head) box.append(h("h4", {}, head[1]));
+    else if (t) box.append(h("p", {}, t.replace(/\*\*/g, "")));
+  }
+  return box;
+}
+function modelLabel(src) { return String(src || "").replace(/^hf:([^@]+)@[0-9a-f]+\//, "$1/").replace(/^ollama:/, ""); }
+async function openApp(id) {
+  const wrap = page(h("button", { class: "btn quiet back", type: "button", onclick: () => go("myapps") }, "‹ My Apps"), h("p", { class: "note" }, "Opening…"));
+  let d;
+  try { d = await api("GET", "/api/hub/app?app=" + encodeURIComponent(id)); } catch (e) { wrap.lastChild.replaceWith(errorBox(e.message)); return; }
+  A.app = d;
+  const a = d.app, ui = d.ui, e = a.evaluation;
+  wrap.lastChild.remove();
+  wrap.append(h("h1", {}, ui?.title || a.name),
+    h("p", { class: "note" }, "Version " + a.version + " · model " + modelLabel(a.modelSource) +
+      (e ? " · tests on this computer: " + e.passed + "/" + e.total + (e.gatePassed ? " passed" : " failed") + ", " + when(e.ranAt) : " · not tested on this computer yet"), " ",
+      e?.record ? h("button", { class: "btn quiet", type: "button", onclick: () => showReport(id) }, "View tests") : null));
+  if (ui?.description) wrap.append(h("p", {}, ui.description));
+  if (a.revoked) wrap.append(errorBox(a.revoked));
+  if (a.problem) wrap.append(h("p", { class: "note warn" }, a.problem));
+  if (d.uiError) { wrap.append(errorBox(d.uiError)); return; }
+  if (ui.notice) wrap.append(h("div", { class: "notice" }, ui.notice));
+  const form = h("form", { class: "form card", style: { marginTop: "16px" } });
+  const fields = {};
+  const oneOf = ui.validation?.oneOfRequired || [];
+  const out = h("div", { "aria-live": "polite" });
+  ui.inputs.forEach((inp, i) => {
+    const fid = "in-" + inp.id;
+    if (i > 0 && oneOf.includes(inp.id) && oneOf.includes(ui.inputs[i - 1].id)) form.append(h("div", { class: "or" }, "or"));
+    const f = { input: inp, fileText: null, fileName: "" };
+    let el;
+    switch (inp.type) {
+      case "textarea": el = h("textarea", { id: fid, placeholder: inp.placeholder || "", spellcheck: "false", rows: 8 }); break;
+      case "text": el = h("input", { type: "text", id: fid, placeholder: inp.placeholder || "", value: inp.default || "" }); break;
+      case "number": el = h("input", { type: "number", id: fid, min: inp.min, max: inp.max, value: inp.default || "" }); break;
+      case "checkbox": el = h("input", { type: "checkbox", id: fid, checked: inp.default === "true" }); break;
+      case "select": el = h("select", { id: fid }, inp.options.map((o) => h("option", { value: o.value, selected: o.value === inp.default }, o.label))); break;
+      case "file": {
+        const picker = h("input", { type: "file", id: fid, accept: (inp.accept || []).join(","), class: "sr" });
+        const name = h("span", { class: "note" }, "No file chosen");
+        const clear = h("button", { class: "btn quiet", type: "button", hidden: true, onclick: () => { f.fileText = null; f.fileName = ""; picker.value = ""; name.textContent = "No file chosen"; clear.hidden = true; } }, "Clear");
+        picker.addEventListener("change", async () => {
+          const file = picker.files[0];
+          if (!file) return;
+          if (!(inp.accept || []).some((x) => file.name.toLowerCase().endsWith(x))) { name.textContent = "Choose a " + inp.accept.join(" or ") + " file."; return; }
+          if (file.size > 256 * 1024) { name.textContent = file.name + " is " + human(file.size) + "; the limit is 256 KB."; return; }
+          const buf = new Uint8Array(await file.arrayBuffer());
+          if (buf.includes(0)) { name.textContent = file.name + " looks like a binary file, not text."; return; }
+          f.fileText = new TextDecoder("utf-8").decode(buf); // bytes that are not UTF-8 become U+FFFD
+          f.fileName = file.name; name.textContent = file.name + " · " + human(file.size); clear.hidden = false;
+        });
+        el = h("div", { class: "filepick" }, picker, h("label", { class: "btn", for: fid, tabindex: "0", onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); picker.click(); } } }, "Choose file…"), name, clear);
+        f.name = name; f.clear = clear;
+        break;
+      }
+    }
+    f.el = el;
+    fields[inp.id] = f;
+    if (inp.type === "checkbox") form.append(h("label", { class: "check", style: { marginTop: "14px" } }, el, inp.label));
+    else form.append(h("label", { class: "field", for: fid }, inp.label + (inp.required ? " (required)" : "")), el);
+    if (inp.help) form.append(h("div", { class: "help" }, inp.help));
+  });
+  const submit = h("button", { class: "btn primary", type: "submit" }, ui.submit.label);
+  const stop = h("button", { class: "btn", type: "button", hidden: true, onclick: () => A.controller?.abort() }, "Stop");
+  const reset = h("button", { class: "btn quiet", type: "button", onclick: () => openApp(id) }, "Reset");
+  const samples = (ui.samples || []).map((s) => h("button", { class: "btn quiet", type: "button", onclick: async () => {
+    try {
+      const r = await api("GET", "/api/hub/app/sample?app=" + encodeURIComponent(id) + "&label=" + encodeURIComponent(s.label));
+      const f = fields[s.input];
+      for (const g of Object.values(fields)) if (g !== f && oneOf.includes(g.input.id)) { if (g.input.type === "file") g.clear?.click(); else g.el.value = ""; }
+      if (f.input.type === "file") { f.fileText = r.text; f.fileName = "sample.log"; f.name.textContent = "Sample: " + s.label; f.clear.hidden = false; } else f.el.value = r.text;
+    } catch (err) { out.replaceChildren(errorBox(err.message)); }
+  } }, "Try sample: " + s.label));
+  form.append(h("div", { class: "actions", style: { marginTop: "16px" } }, submit, stop, reset, ...samples));
+  wrap.append(form, h("h2", {}, ui.outputs[0]?.label || "Answer"), out);
+  if (!a.ready) { submit.disabled = true; out.append(h("p", { class: "note" }, "This app cannot run until the problem above is fixed.")); }
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const values = {};
+    for (const [k, f] of Object.entries(fields)) {
+      const t = f.input.type;
+      if (t === "file") { if (f.fileText !== null) values[k] = { text: f.fileText, fileName: f.fileName }; }
+      else if (t === "checkbox") values[k] = { checked: f.el.checked };
+      else if (f.el.value !== "") values[k] = { text: f.el.value };
+    }
+    A.controller = new AbortController();
+    submit.disabled = true; stop.hidden = false;
+    const t0 = Date.now();
+    const label = h("span", {}, " Working on this computer… 0 s");
+    out.replaceChildren(h("p", { class: "note", role: "status" }, h("span", { class: "spin" }), label));
+    const timer = setInterval(() => { label.textContent = " Working on this computer… " + Math.round((Date.now() - t0) / 1000) + " s"; }, 500);
+    try {
+      const r = await fetch("/api/hub/app/run", { method: "POST", signal: A.controller.signal, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ app: id, values }) });
+      const res = await r.json();
+      if (!r.ok) throw new Error(res.error || "HTTP " + r.status);
+      showAnswer(out, res, ui.outputs[0]?.type);
+    } catch (err) {
+      out.replaceChildren(err.name === "AbortError" ? h("p", { class: "note" }, "Stopped.") : errorBox(err.message));
+    } finally { clearInterval(timer); submit.disabled = !a.ready; stop.hidden = true; A.controller = null; }
+  });
+}
+function showAnswer(out, res, type) {
+  const text = String(res.text || "").trim();
+  const body = type === "markdown" ? renderMarkdown(text) : h("div", { class: "answer" }, text);
+  const lc = res.line_check;
+  const check = lc ? (lc.mismatches.length
+    ? h("p", { class: "note warn" }, lc.mismatches.length + " of " + lc.checked + " line reference(s) do not match the input: " + lc.mismatches.join("; "))
+    : h("p", { class: "note ok" }, "Line check: all " + lc.checked + " line reference(s) match the input.")) : null;
+  const saved = h("span", { class: "note" });
+  const save = h("button", { class: "btn", type: "button", onclick: async () => {
+    try { const r = await api("POST", "/api/hub/app/save", { app: A.app.app.id, text }); saved.textContent = "Saved to " + r.path; }
+    catch (e) { saved.textContent = e.message; }
+  } }, "Save report");
+  const details = h("details", {}, h("summary", {}, "How this ran"), h("dl", { class: "kv", style: { marginTop: "8px" } },
+    h("dt", {}, "App version"), h("dd", {}, res.version),
+    h("dt", {}, "Engine"), h("dd", {}, (res.backend || "?") + " on " + String(res.device || "?").toUpperCase()),
+    h("dt", {}, "Model"), h("dd", {}, modelLabel(res.model)),
+    h("dt", {}, "Tokens"), h("dd", {}, (res.tokens_out ?? "?") + (res.eval_tokens_per_sec ? " at " + Number(res.eval_tokens_per_sec).toFixed(1) + " tokens/s" : "")),
+    h("dt", {}, "Time"), h("dd", {}, secs(res.tookMs))));
+  out.replaceChildren(body, check, h("p", { class: "note" }, "Suggested checks are for you to review; this app never runs commands."),
+    h("div", { class: "actions" }, copyBtn(text), save, saved), details);
+}
+async function showReport(id) {
+  let d;
+  try { d = await api("GET", "/api/hub/app/report?app=" + encodeURIComponent(id)); } catch (e) { sheet(h("h3", {}, "Test report"), errorBox(e.message), closeBtn()); return; }
+  const e = d.evaluation, rep = d.report, best = (rep.targets || [])[0] || { cases: [] };
+  const cases = h("div", {});
+  for (const c of best.cases || []) {
+    const pass = c.runs > 0 && c.passes === c.runs && !c.error;
+    const f0 = c.failures?.[0];
+    const why = c.error || (f0 ? f0.kind + " " + f0.want + (f0.detail ? ": " + f0.detail : "") : "");
+    cases.append(h("div", { class: "case" }, h("span", { class: "r " + (pass ? "pass" : "fail") }, pass ? "pass" : "fail"), h("span", {}, c.name, why ? h("span", { class: "note" }, " — " + why) : null)));
+  }
+  sheet(h("h3", {}, "Acceptance tests"),
+    h("p", { class: "note" }, e.passed + " of " + e.total + " passed · gate " + (e.gatePassed ? "passed" : "failed") + " (at least " + e.minPassed + (e.required?.length ? ", including " + e.required.join(", ") : "") + ") · " + e.backend + "/" + e.device + (e.runtime ? " · " + e.runtime : "") + " · " + when(e.ranAt)),
+    h("p", { class: "note" }, "Model " + modelLabel(rep.model) + (rep.model_digest ? " · " + rep.model_digest.slice(0, 19) + "…" : "") + " · report " + rep.id),
+    cases, closeBtn());
+}
+
+// ---------- start ----------
+studioReady.then(async () => {
+  if (!token) return;
+  await loadReadiness();
+  // Someone who already uses the editor keeps landing in it; a first visit
+  // starts on Home.
+  const saved = pref.get("view");
+  const usesEditor = (S.workspace?.projects?.length || 0) > 0 || Object.keys(S.spec?.agents || {}).length > 0;
+  const start = saved || (usesEditor ? "workflows" : "home");
+  go(NAV.some(([id]) => id === start) ? start : "home");
+  // The editor may have shown its welcome before this ran.
+  if (A.view !== "workflows" && !$("welcome").hidden) { $("welcome").hidden = true; A.pendingWelcome = true; }
+});
+</script>

@@ -70,7 +70,66 @@ type Suite struct {
 	// it to evaluate a candidate prompt without editing the unit.
 	System string `yaml:"system,omitempty"`
 
+	// Gate is what a run must reach for the unit to count as working on a
+	// computer: installers activate a unit only when it passes. Without a
+	// gate every case must pass.
+	Gate *Gate `yaml:"gate,omitempty"`
+
 	Cases []Case `yaml:"cases"`
+}
+
+// Gate is a suite's acceptance policy: at least MinPassed cases pass, and
+// every case named in Required passes.
+type Gate struct {
+	MinPassed int      `yaml:"min_passed" json:"minPassed"`
+	Required  []string `yaml:"required,omitempty" json:"required,omitempty"`
+}
+
+// Verdict is a suite run judged against its gate.
+type Verdict struct {
+	Passed    bool     `json:"passed"`
+	Cases     int      `json:"cases"`
+	CasesOK   int      `json:"casesPassed"`
+	MinPassed int      `json:"minPassed"`
+	Required  []string `json:"required,omitempty"`
+	// Reasons say what kept the run from passing, one per shortfall.
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// EffectiveGate is the suite's gate, or "every case" when it declares none.
+func (s *Suite) EffectiveGate() Gate {
+	if s.Gate != nil {
+		return *s.Gate
+	}
+	return Gate{MinPassed: len(s.Cases)}
+}
+
+// Judge applies the suite's gate to case results. A case that did not run
+// counts as failed.
+func (s *Suite) Judge(results []CaseResult) Verdict {
+	g := s.EffectiveGate()
+	v := Verdict{Cases: len(s.Cases), MinPassed: g.MinPassed, Required: g.Required}
+	passed := map[string]bool{}
+	for _, r := range results {
+		if r.Passed() {
+			passed[r.Name] = true
+		}
+	}
+	for _, c := range s.Cases {
+		if passed[c.Name] {
+			v.CasesOK++
+		}
+	}
+	if v.CasesOK < g.MinPassed {
+		v.Reasons = append(v.Reasons, fmt.Sprintf("%d of %d cases passed; at least %d must", v.CasesOK, v.Cases, g.MinPassed))
+	}
+	for _, name := range g.Required {
+		if !passed[name] {
+			v.Reasons = append(v.Reasons, fmt.Sprintf("required case %s did not pass", name))
+		}
+	}
+	v.Passed = len(v.Reasons) == 0
+	return v
 }
 
 // Case is one prompt and what the output must look like.
@@ -225,6 +284,21 @@ func (s *Suite) Validate() error {
 		}
 		if c.Expect.MaxWords < 0 {
 			errs = append(errs, label+": max_words cannot be negative")
+		}
+	}
+	if g := s.Gate; g != nil {
+		if g.MinPassed < 1 || g.MinPassed > len(s.Cases) {
+			errs = append(errs, fmt.Sprintf("gate.min_passed must be between 1 and the number of cases (%d)", len(s.Cases)))
+		}
+		named := map[string]bool{}
+		for _, name := range g.Required {
+			if !seen[name] {
+				errs = append(errs, fmt.Sprintf("gate.required names %q, which is not a case", name))
+			}
+			if named[name] {
+				errs = append(errs, fmt.Sprintf("gate.required lists %q twice", name))
+			}
+			named[name] = true
 		}
 	}
 	if len(errs) > 0 {

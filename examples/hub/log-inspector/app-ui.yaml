@@ -1,0 +1,34 @@
+schemaVersion: 1
+kind: application-ui
+layout: form
+title: Log Inspector
+description: Paste a log or choose a log file. Log Inspector points at the lines that explain what went wrong, with likely causes and safe next checks.
+notice: Logs can contain passwords, tokens and personal data. Log Inspector runs on this computer, replaces obvious credentials before the model reads the log, never runs commands, and sends nothing anywhere.
+inputs:
+  - id: log_text
+    type: textarea
+    label: Paste a log
+    placeholder: Paste the lines around the problem
+    bind: input
+    maxBytes: 8192
+  - id: log_file
+    type: file
+    label: Or choose a log file
+    help: Text files up to 256 KB. The last 8 KB are read.
+    accept: [".log", ".txt"]
+    bind: input
+    maxBytes: 8192
+validation:
+  oneOfRequired: [log_text, log_file]
+submit:
+  label: Analyze log
+  action: run
+outputs:
+  - id: result
+    type: text
+    label: Analysis
+samples:
+  - label: Failing service
+    input: log_text
+    file: samples/app.log
+maxTokens: 320

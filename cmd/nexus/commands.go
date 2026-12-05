@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -168,7 +169,7 @@ runtime for a supported target.`,
 // --- run ------------------------------------------------------------------
 
 func newRunCmd() *cobra.Command {
-	var prompt, device, backendName, sessionName, restorePath, inputPath string
+	var prompt, promptFile, device, backendName, sessionName, restorePath, inputPath string
 	var maxTokens, maxTurns, trimAt, inputMax int
 	var jsonOut, noDaemon, noSandbox, autoModel, refreshBench, mcpDebug bool
 	var cacheTTL time.Duration
@@ -183,6 +184,14 @@ func newRunCmd() *cobra.Command {
 				return err
 			}
 			ref := args[0]
+			if promptFile != "" {
+				if prompt != "" {
+					return fmt.Errorf("give --prompt or --prompt-file, not both")
+				}
+				if prompt, err = readPromptFile(promptFile); err != nil {
+					return err
+				}
+			}
 
 			// --input attaches a local text file as delimited, numbered,
 			// size-bounded data. It is formatted once, here, so the daemon
@@ -214,9 +223,7 @@ func newRunCmd() *cobra.Command {
 				}
 				if res := tryDaemon(ctx, dreq); res != nil {
 					if jsonOut {
-						enc := json.NewEncoder(os.Stdout)
-						enc.SetIndent("", "  ")
-						return enc.Encode(res)
+						return writeRunJSON(res, res.Text, attached)
 					}
 					state := "cold load"
 					if res.Warm {
@@ -572,9 +579,7 @@ func newRunCmd() *cobra.Command {
 			}
 
 			if jsonOut {
-				enc := json.NewEncoder(os.Stdout)
-				enc.SetIndent("", "  ")
-				return enc.Encode(res)
+				return writeRunJSON(res, res.Text, attached)
 			}
 			fmt.Printf("\n\n— %d tokens · %.1f tok/s · %s on %s",
 				res.TokensOut, res.EvalTPS, res.Backend, strings.ToUpper(res.Device))
@@ -590,6 +595,7 @@ func newRunCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&prompt, "prompt", "p", "", "prompt to send")
+	cmd.Flags().StringVar(&promptFile, "prompt-file", "", "read the prompt from this UTF-8 text file instead")
 	cmd.Flags().StringVar(&inputPath, "input", "", "attach a local text file (or - for stdin) after the prompt, numbered and size-limited")
 	cmd.Flags().IntVar(&inputMax, "input-max-bytes", attach.DefaultMaxBytes, "most bytes of --input to send; the end of the file is kept")
 	cmd.Flags().StringVar(&device, "device", "", "force device: npu, gpu, or cpu")
@@ -647,6 +653,66 @@ func attachInput(prompt, path string, maxBytes int) (string, *attach.Result, err
 		logf("note: %s", n)
 	}
 	return attach.Compose(prompt, r), &r, nil
+}
+
+// maxPromptFile bounds --prompt-file.
+const maxPromptFile = 1 << 20
+
+// readPromptFile reads a prompt kept in a file, which, unlike an argument, is
+// not visible to other accounts in the process list.
+func readPromptFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxPromptFile+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxPromptFile {
+		return "", fmt.Errorf("%s is larger than %d bytes", path, maxPromptFile)
+	}
+	if !utf8.Valid(b) {
+		return "", fmt.Errorf("%s is not UTF-8 text", path)
+	}
+	return string(b), nil
+}
+
+// lineCheck is the citation check in JSON output.
+type lineCheck struct {
+	Checked  int      `json:"checked"`
+	Mismatch []string `json:"mismatches"`
+	File     string   `json:"file"`
+}
+
+// writeRunJSON prints a run result as JSON, with the line check of an
+// attached input when there was one.
+func writeRunJSON(res any, answer string, attached *attach.Result) error {
+	var lc *lineCheck
+	if attached != nil {
+		checked, bad := attached.CheckCitations(answer)
+		if checked > 0 {
+			lc = &lineCheck{Checked: checked, Mismatch: []string{}, File: attached.Name}
+			for _, c := range bad {
+				lc.Mismatch = append(lc.Mismatch, fmt.Sprint(c))
+			}
+		}
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	if lc != nil {
+		fields["line_check"] = lc
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(fields)
 }
 
 // reportCitations checks every "line N: quote" in an answer against the

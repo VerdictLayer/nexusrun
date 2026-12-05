@@ -1,0 +1,5 @@
+2026-12-01 10:00:00 INFO  app ready
+2026-12-01 10:00:01 WARN  config key "cache.ttl" is deprecated, use "cache.expiry"
+2026-12-01 10:01:00 INFO  GET / 200 12ms
+2026-12-01 10:02:00 INFO  GET /about 200 9ms
+2026-12-01 10:03:00 INFO  GET / 200 11ms

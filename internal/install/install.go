@@ -64,6 +64,14 @@ type Tests struct {
 	Passed int        `json:"passed"`
 	Failed int        `json:"failed"`
 	Cases  []TestCase `json:"cases,omitempty"`
+	// Gate is the suite's acceptance policy applied to this run. Status is
+	// passed exactly when the gate passed.
+	Gate *eval.Verdict `json:"gate,omitempty"`
+	// Record is the saved evaluation's ID; Backend and Device are where the
+	// cases ran.
+	Record  string `json:"record,omitempty"`
+	Backend string `json:"backend,omitempty"`
+	Device  string `json:"device,omitempty"`
 }
 
 type Plan struct {
@@ -406,7 +414,7 @@ func Apply(ctx context.Context, s *store.Store, ref string, req Request) (*Plan,
 						return nil, e
 					}
 				} else {
-					_, e := s.Resolve(resolvedSource, t.sha, func(d, total int64) { emit("model", "Downloading "+t.source, d, total) })
+					_, e := s.ResolveContext(ctx, resolvedSource, t.sha, func(d, total int64) { emit("model", "Downloading "+t.source, d, total) })
 					if e != nil {
 						return nil, e
 					}
@@ -506,7 +514,7 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 	modelPath := l.sealed[id]
 	var rm *store.ResolvedModel
 	if modelPath == "" {
-		rm, err = s.Resolve(sourceForStore(source, l.src), sha, nil)
+		rm, err = s.ResolveContext(ctx, sourceForStore(source, l.src), sha, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -523,12 +531,15 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 	if err != nil {
 		return nil, err
 	}
-	_ = eval.Save(s, rep)
 	out := &Tests{Suite: suite.Name, Status: Passed}
+	if eval.Save(s, rep) == nil {
+		out.Record = rep.ID
+	}
 	best := rep.Best()
 	if best == nil {
 		return nil, fmt.Errorf("no target could execute acceptance tests")
 	}
+	out.Backend, out.Device = best.Backend, best.Device
 	for _, c := range best.Cases {
 		tc := TestCase{Name: c.Name, Status: c.Status()}
 		if c.Error != "" {
@@ -547,7 +558,9 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 			out.Failed++
 		}
 	}
-	if out.Failed > 0 {
+	verdict := suite.Judge(best.Cases)
+	out.Gate = &verdict
+	if !verdict.Passed {
 		out.Status = Failed
 	}
 	emit("tests", fmt.Sprintf("%d passed, %d failed", out.Passed, out.Failed), int64(len(best.Cases)), int64(len(best.Cases)))

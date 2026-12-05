@@ -1,0 +1,5 @@
+Dec 01 03:12:00 web-2 systemd[1]: Started report-builder.service.
+Dec 01 03:12:01 web-2 report-builder[4411]: loading templates
+Dec 01 03:12:01 web-2 report-builder[4411]: 12 templates loaded
+Dec 01 03:12:09 web-2 systemd[1]: report-builder.service: Main process exited, code=exited, status=1/FAILURE
+Dec 01 03:12:09 web-2 systemd[1]: report-builder.service: Failed with result 'exit-code'.

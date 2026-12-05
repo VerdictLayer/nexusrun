@@ -1138,7 +1138,9 @@ async function start() {
   } else await loadProject();
   if (pref.get("welcome") !== "hidden") openWelcome();
 }
-start();
+// The app views (Home, Hub, My Apps) wait for this: it is what exchanges the
+// one-time code for the token.
+const studioReady = start();
 </script>
 </body>
 </html>

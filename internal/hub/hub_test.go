@@ -369,14 +369,42 @@ func TestInstallFromFileUpdateAndRemove(t *testing.T) {
 		t.Fatalf("mismatched unit: %v", err)
 	}
 
-	// A good update switches and removes the old version.
+	// A good update switches and keeps the old version for rollback.
 	rec2, changed, err := in.Install(ctx, Request{App: &app2, Release: &app2.Releases[0], From: s2})
 	if err != nil || !changed || rec2.Version != "0.2.0" {
 		t.Fatalf("update: %v", err)
 	}
-	if _, err := os.Stat(rec.Dir); !os.IsNotExist(err) {
-		t.Fatal("old version left behind")
+	if rec2.Previous == nil || rec2.Previous.Version != "0.1.0" || rec2.Previous.Verify() != nil {
+		t.Fatalf("previous version not kept: %+v", rec2.Previous)
 	}
+	if err := rec2.Verify(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rollback restores it, and can itself be undone.
+	back, err := Rollback(home, app.ID)
+	if err != nil || back.Version != "0.1.0" || back.Previous == nil || back.Previous.Version != "0.2.0" {
+		t.Fatalf("rollback: %+v %v", back, err)
+	}
+	if fwd, err := Rollback(home, app.ID); err != nil || fwd.Version != "0.2.0" {
+		t.Fatalf("roll forward: %+v %v", fwd, err)
+	}
+
+	// A file changed after install is noticed.
+	unitFile := filepath.Join(rec2.Dir, "nexus.yaml")
+	_ = os.Chmod(unitFile, 0o644)
+	if err := os.WriteFile(unitFile, []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec2.Verify(); err == nil {
+		t.Fatal("tampered file not noticed")
+	}
+	// Reinstalling the same version repairs it instead of reporting it
+	// installed.
+	if r, changed, err := in.Install(ctx, Request{App: &app2, Release: &app2.Releases[0], From: s2}); err != nil || !changed || r.Verify() != nil {
+		t.Fatalf("repair: changed=%v err=%v", changed, err)
+	}
+	_ = rec
 
 	// Same version, different digest: refused.
 	s3 := fixtureSource(t, "0.2.0", map[string]string{"README.md": "x"})

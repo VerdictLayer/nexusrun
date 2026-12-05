@@ -180,8 +180,12 @@ type Report struct {
 	Temperature float64          `json:"temperature"`
 	MaxTokens   int              `json:"max_tokens"`
 	Targets     []TargetResult   `json:"targets"`
-	Timestamp   time.Time        `json:"timestamp"`
-	Took        time.Duration    `json:"took"`
+	// Gate is the suite's declared acceptance gate, when it has one, and
+	// Verdicts its result for each target, in the same order.
+	Gate      *Gate         `json:"gate,omitempty"`
+	Verdicts  []Verdict     `json:"verdicts,omitempty"`
+	Timestamp time.Time     `json:"timestamp"`
+	Took      time.Duration `json:"took"`
 }
 
 // Best returns the highest-scoring target, or nil when none ran.
@@ -266,6 +270,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			continue
 		}
 		logf("  %d/%d passed (%.1f%%)", tr.Passed, tr.Total, tr.Rate())
+	}
+	if opts.Suite.Gate != nil {
+		g := opts.Suite.EffectiveGate()
+		rep.Gate = &g
+		for _, t := range rep.Targets {
+			rep.Verdicts = append(rep.Verdicts, opts.Suite.Judge(t.Cases))
+		}
 	}
 	rep.Took = time.Since(start)
 	return rep, nil
@@ -521,6 +532,25 @@ func (r *Report) String() string {
 			}
 			if c.Output != "" {
 				fmt.Fprintf(&b, "      got: %s\n", oneLine(truncate(c.Output, 160)))
+			}
+		}
+	}
+
+	if r.Gate != nil && len(r.Verdicts) == len(r.Targets) {
+		gate := fmt.Sprintf("at least %d of %d", r.Gate.MinPassed, r.caseCount())
+		if len(r.Gate.Required) > 0 {
+			gate += ", including " + strings.Join(r.Gate.Required, ", ")
+		}
+		fmt.Fprintf(&b, "\nGate: %s must pass\n", gate)
+		for i, t := range r.Targets {
+			if t.Error != "" {
+				continue
+			}
+			v := r.Verdicts[i]
+			if v.Passed {
+				fmt.Fprintf(&b, "  %s: passed\n", t.Label())
+			} else {
+				fmt.Fprintf(&b, "  %s: not passed — %s\n", t.Label(), strings.Join(v.Reasons, "; "))
 			}
 		}
 	}

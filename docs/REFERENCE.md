@@ -58,6 +58,7 @@ packaging entirely — the fast inner loop while developing.
 | Flag | Default | Meaning |
 |---|---|---|
 | `-p, --prompt` | — | Prompt to send |
+| `--prompt-file` | — | Read the prompt from a UTF-8 text file (at most 1 MiB) instead of `-p` |
 | `--input` | — | Attach a local text file, or `-` for standard input |
 | `--input-max-bytes` | `8192` | Most bytes of `--input` to send |
 | `--device` | auto | Force `npu`, `gpu`, or `cpu` |
@@ -372,7 +373,8 @@ memory (weights, key/value cache and runtime overhead) and says nothing about
 speed. The `ref` of each model is what goes in `model:` or `source:`.
 
 #### `nexus studio [dir]`
-Open the workflow editor on a folder. See [STUDIO.md](STUDIO.md).
+Open Studio: Home, the Hub, your installed apps, and the workflow editor on a
+folder. See [HUB.md](HUB.md#in-studio) and [STUDIO.md](STUDIO.md).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -383,6 +385,7 @@ Open the workflow editor on a folder. See [STUDIO.md](STUDIO.md).
 | `--quit-when-closed` | `false` | Stop shortly after the page is closed |
 | `--install-launcher` / `--remove-launcher` | `false` | Add or remove the application menu entry (Linux) and exit |
 | `--no-browser` | `false` | Print the link instead of opening anything |
+| `--hub-catalog` | the official catalog | Read the Hub from this catalog URL or file |
 
 #### `nexus logs [run-id]`
 Show run history, or one run's captured output. `--json` available.
@@ -669,6 +672,56 @@ usable, the first available backend's most capable device is used — and
 `nexus doctor` will tell you why your preference was not honoured.
 
 ---
+
+## `app-ui.yaml`
+
+A Hub app's form. It sits beside `nexus.yaml`, is part of the signed source,
+and is validated strictly: unknown fields, markup in any text, and paths that
+leave the app are refused. It describes data, never code, so Studio draws it
+with its own controls. An app without one gets a generic form: a prompt and
+an optional text file.
+
+```yaml
+schemaVersion: 1
+kind: application-ui
+layout: form
+title: Log Inspector
+notice: Logs can contain passwords, tokens and personal data. …
+inputs:
+  - id: log_text
+    type: textarea
+    label: Paste a log
+    bind: input
+    maxBytes: 8192
+  - id: log_file
+    type: file
+    label: Or choose a log file
+    accept: [".log", ".txt"]
+    bind: input
+validation:
+  oneOfRequired: [log_text, log_file]
+submit: {label: Analyze log, action: run}
+outputs:
+  - {id: result, type: text, label: Analysis}
+samples:
+  - {label: Failing service, input: log_text, file: samples/app.log}
+maxTokens: 320
+```
+
+| Field | Meaning |
+|---|---|
+| `schemaVersion` | `1`. A newer version is refused, not guessed at |
+| `kind` / `layout` | `application-ui` / `form` |
+| `title`, `description`, `notice` | Plain text. `notice` is shown above the form |
+| `inputs` | Up to 12. `type` is `text`, `textarea`, `select`, `checkbox`, `number` or `file` |
+| `inputs[].bind` | `input` attaches the value exactly like `nexus run --input` (numbered lines, redaction, the last `maxBytes`, default 8 KiB); `prompt` adds `Label: value` to the prompt. A `file` input is always bound to `input` |
+| `inputs[].accept` | For `file`: the extensions allowed. Files are read as UTF-8 text, at most 256 KiB, and binary files are refused |
+| `inputs[].options`, `min`, `max`, `default` | For `select` and `number`; a submitted value outside them is refused |
+| `validation.oneOfRequired` | Input ids of which exactly one must be filled |
+| `submit` | A label; `action` is `run` |
+| `outputs` | Exactly one, of type `text` or `markdown`. Markdown is drawn as headings, lists and paragraphs, never as HTML |
+| `samples` | Up to 5 text files inside the app that fill an input |
+| `maxTokens` | Tokens to generate per run, at most 4096 |
 
 ## Environment variables
 

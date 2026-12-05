@@ -12,7 +12,13 @@ nexus studio my-workflow --app    # or in its own window, without browser toolba
 nexus studio --workspace ~/NexusRun --app   # a list of workflows, and a button to start new ones
 ```
 
-The first time you open it, a short welcome explains the four steps. Tick
+Studio also has **Home**, **Hub** and **My Apps**, for installing and using
+ready-made apps that run on this computer; see [HUB.md](HUB.md#in-studio).
+The **Workflows** tab is the editor this page describes. Someone with
+workflows already lands in it; a first visit starts on Home, and Studio
+remembers the tab you last used.
+
+The first time you open the editor, a short welcome explains the four steps. Tick
 **Don't show this again** (on by default) and it stays away; the **?** button
 brings it back. The sun and moon button switches between light and dark, and the
 choice is remembered.
@@ -145,3 +151,4 @@ addresses, so it is protected like `nexus serve`:
 | `--install-launcher` | `false` | Add NexusRun Studio to the application menu (Linux) and exit |
 | `--remove-launcher` | `false` | Remove that menu entry and exit |
 | `--no-browser` | `false` | Print the link instead of opening anything |
+| `--hub-catalog` | the official catalog | Read the Hub from this catalog URL or file |

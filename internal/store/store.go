@@ -203,6 +203,12 @@ func (s *Store) DownloadSize(ctx context.Context, source string) (int64, error) 
 // Gated or private Hugging Face repos are reachable by setting HF_TOKEN (or
 // HUGGING_FACE_HUB_TOKEN) in the environment.
 func (s *Store) Resolve(source, wantDigest string, p Progress) (*ResolvedModel, error) {
+	return s.ResolveContext(context.Background(), source, wantDigest, p)
+}
+
+// ResolveContext is Resolve with a context that stops a download in progress.
+// A stopped download leaves nothing behind in the store.
+func (s *Store) ResolveContext(ctx context.Context, source, wantDigest string, p Progress) (*ResolvedModel, error) {
 	switch {
 	case strings.HasPrefix(source, "ollama:"):
 		return resolvePinnedOllama(strings.TrimPrefix(source, "ollama:"), wantDigest)
@@ -211,9 +217,9 @@ func (s *Store) Resolve(source, wantDigest string, p Progress) (*ResolvedModel, 
 		if err != nil {
 			return nil, err
 		}
-		return s.download(url, wantDigest, source, p, hfHeaders())
+		return s.download(ctx, url, wantDigest, source, p, hfHeaders())
 	case strings.HasPrefix(source, "http://"), strings.HasPrefix(source, "https://"):
-		return s.download(source, wantDigest, source, p, nil)
+		return s.download(ctx, source, wantDigest, source, p, nil)
 	default:
 		abs, err := filepath.Abs(source)
 		if err != nil {
@@ -279,7 +285,7 @@ func hfHeaders() map[string]string {
 
 // download fetches a URL into the content-addressed blob store. If the
 // digest is known up front and already present, it is a no-op.
-func (s *Store) download(rawURL, wantDigest, source string, p Progress, headers map[string]string) (*ResolvedModel, error) {
+func (s *Store) download(ctx context.Context, rawURL, wantDigest, source string, p Progress, headers map[string]string) (*ResolvedModel, error) {
 	wantDigest, err := normalizeDigest(wantDigest)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
@@ -297,7 +303,7 @@ func (s *Store) download(rawURL, wantDigest, source string, p Progress, headers 
 		}
 	}
 
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}

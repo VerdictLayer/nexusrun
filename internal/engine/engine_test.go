@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +213,66 @@ func TestResultJSONKeys(t *testing.T) {
 		if _, ok := got[key]; !ok {
 			t.Errorf("Result JSON is missing %q\ngot: %s", key, data)
 		}
+	}
+}
+
+func TestOneShotBinaryPrefersLlamaCompletion(t *testing.T) {
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "llama-cli")
+	if err := os.WriteFile(cli, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := oneShotBinary(cli); got != cli {
+		t.Fatalf("without llama-completion: %s", got)
+	}
+	completion := filepath.Join(dir, "llama-completion")
+	if err := os.WriteFile(completion, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := oneShotBinary(cli); got != completion {
+		t.Fatalf("with llama-completion: %s", got)
+	}
+	if got := oneShotBinary("/opt/x/llama"); got != "/opt/x/llama" {
+		t.Fatalf("other name changed: %s", got)
+	}
+}
+
+func TestEvalTimeFromBothPerfFormats(t *testing.T) {
+	for _, line := range []string{
+		"llama_perf_context_print:        eval time =     496.87 ms /    10 runs   (   49.69 ms per token,    20.13 tokens per second)",
+		"0.02.163.051 I common_perf_print:        eval time =     496.87 ms /    10 runs   (   49.69 ms per token,    20.13 tokens per second)",
+	} {
+		perf := "x prompt eval time =     267.53 ms /    22 tokens (   12.16 ms per token,    82.23 tokens per second)\n" + line + "\n"
+		m := reEval.FindStringSubmatch(perf)
+		if m == nil || m[2] != "10" || m[3] != "20.13" {
+			t.Fatalf("%q: %v", line, m)
+		}
+	}
+}
+
+// What a person types or attaches must not appear on the command line, where
+// every account on the machine can read it.
+func TestCLIPromptIsNotOnTheCommandLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the fake binary")
+	}
+	dir := t.TempDir()
+	argsOut := filepath.Join(dir, "args")
+	bin := filepath.Join(dir, "llama-cli")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsOut + "\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -f ]; then cat \"$2\"; fi; shift; done\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := &LlamaCPP{bin: bin}
+	res, err := l.Generate(context.Background(), Request{ModelPath: "m.gguf", Prompt: "password=hunter2 in the log", System: "Be brief.", Chat: true, MaxTokens: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := os.ReadFile(argsOut)
+	if strings.Contains(string(args), "hunter2") {
+		t.Fatalf("prompt on the command line:\n%s", args)
+	}
+	if !strings.Contains(res.Text, "hunter2") {
+		t.Fatalf("prompt file not passed: %q", res.Text)
 	}
 }
