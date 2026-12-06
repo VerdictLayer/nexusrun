@@ -50,7 +50,7 @@ journalctl -n 200 | nexus hub run nexusrun/log-inspector -- --input -
 |---|---|
 | `nexus hub search [text] [--category c]` | Lists apps, and whether each app's model is already on this computer |
 | `nexus hub info <app>` | Shows the model, memory, permissions, license, test results, gate and releases |
-| `nexus hub install <app>[@version] [--yes]` | Downloads the model if needed (after asking, or with `--yes`), then downloads, checks and unpacks the app's source |
+| `nexus hub install <app>[@version] [--yes]` | Downloads, checks and unpacks the app's source; gets the inference engine and model if needed (after asking, or with `--yes`); runs the acceptance tests and activates the version only if its gate passes |
 | `nexus hub test <app> [-- flags]` | Runs the app's acceptance tests on this computer (`nexus eval`) |
 | `nexus hub run <app> [-- flags]` | Runs the installed app; flags after `--` go to `nexus run` |
 | `nexus hub list` | Lists installed apps |
@@ -81,8 +81,8 @@ Archives may contain only regular files and folders.
 ## Tested here before it is active
 
 Each app carries acceptance tests, and each release declares a gate: how
-many cases must pass, and which cases must pass regardless. Studio runs the
-tests on this computer, with the engine and model the app will use, before
+many cases must pass, and which cases must pass regardless. Studio and
+`nexus hub install` run the tests on this computer, with the engine and model the app will use, before
 making a new version active. If the gate is not met, the new version is not
 activated, the cases that failed are listed, and the version you had stays
 active. The result is kept with the installed version, and the app's page

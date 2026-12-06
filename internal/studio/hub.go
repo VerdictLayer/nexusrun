@@ -817,20 +817,14 @@ func (h *hubState) install(ctx context.Context, j *job, pl *installPlan) error {
 		}
 	}
 	t := result.Tests
-	if t == nil || t.Status != install.Passed {
-		reason := "the acceptance tests did not run"
-		if t != nil && t.Gate != nil && len(t.Gate.Reasons) > 0 {
-			reason = strings.Join(t.Gate.Reasons, "; ")
-		} else if t != nil && len(t.Cases) > 0 && t.Cases[0].Detail != "" {
-			reason = t.Cases[0].Detail
-		}
+	if reason := t.GateFailure(); reason != "" {
 		cur := "Nothing was activated."
 		if rec, _ := hub.Get(h.home, a.ID); rec != nil && rec.Current() && rec.Version != rel.Version {
 			cur = rec.Version + " stays active."
 		}
 		return fmt.Errorf("%s %s did not pass its acceptance tests on this computer (%s). %s", a.Name, rel.Version, reason, cur)
 	}
-	ev := localEvaluation(t, eng, h, rel.Model.Digest)
+	ev := t.HubEvaluation(rel.Model.Digest, h.runtimeName())
 	j.emit("activate", "running", "Activating "+rel.Version, 0, 0)
 	if _, err := in.Activate(st, ev); err != nil {
 		return err
@@ -839,23 +833,13 @@ func (h *hubState) install(ctx context.Context, j *job, pl *installPlan) error {
 	return nil
 }
 
-func localEvaluation(t *install.Tests, eng engineState, h *hubState, modelDigest string) *hub.LocalEvaluation {
-	ev := &hub.LocalEvaluation{
-		Record: t.Record, Suite: t.Suite, Passed: t.Passed, Total: t.Passed + t.Failed,
-		Backend: t.Backend, Device: t.Device, ModelDigest: modelDigest, RanAt: time.Now().UTC(),
-	}
+// runtimeName is the inference engine an acceptance run used, for the
+// installed version's record.
+func (h *hubState) runtimeName() string {
 	if e := h.engineReady(); e.Ready {
-		ev.Runtime = strings.TrimSpace(e.Name + " " + e.Version)
+		return strings.TrimSpace(e.Name + " " + e.Version)
 	}
-	if t.Gate != nil {
-		ev.GatePassed, ev.MinPassed, ev.Required, ev.Reasons = t.Gate.Passed, t.Gate.MinPassed, t.Gate.Required, t.Gate.Reasons
-	}
-	for _, c := range t.Cases {
-		if c.Status != "pass" {
-			ev.Failed = append(ev.Failed, c.Name)
-		}
-	}
-	return ev
+	return ""
 }
 
 // ---- my apps ---------------------------------------------------------------
@@ -976,7 +960,7 @@ func (p *project) hubAppTest(w http.ResponseWriter, r *http.Request) {
 		if res.Tests == nil || res.Tests.Status == install.Skipped {
 			return errors.New("this app has no acceptance tests")
 		}
-		ev := localEvaluation(res.Tests, eng, h, rec.ModelDigest)
+		ev := res.Tests.HubEvaluation(rec.ModelDigest, h.runtimeName())
 		if _, err := hub.SetEvaluation(h.home, rec.ID, rec.Version, ev); err != nil {
 			return err
 		}

@@ -13,8 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/verdictlayer/nexusrun/internal/engine"
 	"github.com/verdictlayer/nexusrun/internal/hardware"
 	"github.com/verdictlayer/nexusrun/internal/hub"
+	installer "github.com/verdictlayer/nexusrun/internal/install"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
 
@@ -238,12 +240,14 @@ func newHubInstallCmd(load hubLoader) *cobra.Command {
 		Use:   "install <publisher/app>[@version]",
 		Short: "Download, verify and install an application",
 		Long: `Install resolves the app to an exact version and source digest from the signed
-catalog, makes sure the model it pins is on this computer (downloading a Hugging
-Face model into the NexusRun store, after asking; an Ollama model must already
-be pulled), downloads the source (or reads it from --from), verifies it, and
-only then makes it active. A failed or interrupted install leaves any
-previously installed version untouched; the version it replaces is kept, and
-` + "`nexus hub rollback`" + ` restores it.
+catalog, downloads the source (or reads it from --from) and verifies it, then
+does what an install in Studio does: gets an inference engine if this computer
+has none and the model the app pins (a Hugging Face file into the NexusRun
+store, or an Ollama model through ollama pull), after asking or with --yes;
+runs the app's acceptance tests here; and makes the version active only when
+they meet the release's gate. A failed, refused or interrupted install leaves
+any previously installed version active; the version it replaces is kept,
+and ` + "`nexus hub rollback`" + ` restores it.
 
 For a computer without internet access, copy the source archive and the catalog
 files (catalog.v3.json and catalog.v3.json.sig) to it, with the model already in
@@ -266,6 +270,19 @@ its NexusRun store or Ollama, and run:
 }
 
 // confirm asks a yes/no question on the terminal.
+// engineReady reports whether an inference engine that runs a model file
+// directly is available, as Studio checks before an install.
+func engineReady() bool { return runtimeName() != "" }
+
+func runtimeName() string {
+	for _, c := range engine.ProbeAll() {
+		if c.Available && c.AcceptsModelPath {
+			return c.Backend
+		}
+	}
+	return ""
+}
+
 func confirm(cmd *cobra.Command, question string) (bool, error) {
 	fmt.Fprintf(cmd.OutOrStdout(), "%s [y/N] ", question)
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
@@ -307,43 +324,97 @@ func hubInstall(cmd *cobra.Command, l *hub.Loaded, home, id, version, from strin
 	if (len(r.Capabilities) > 0 || len(r.Secrets) > 0) && !yes {
 		return fmt.Errorf("%s asks for the access listed above; rerun with --yes to accept it", a.ID)
 	}
-	if !r.Model.IsOllama() && hub.ModelPresent(home, r.Model) != nil {
-		if !yes {
-			ok, err := confirm(cmd, fmt.Sprintf("Download %s (%s) from Hugging Face?", r.Model.Name, hub.Human(r.Model.Bytes)))
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("the app needs its model; rerun and accept the download, or pass --yes")
-			}
-		}
+	// The same steps as an install in Studio: stage the verified source, get
+	// the engine and model, run the app's acceptance tests here, and make the
+	// version active only when its gate passes.
+	needEngine := !engineReady()
+	var downloads []string
+	if needEngine {
+		downloads = append(downloads, "an inference engine (llama.cpp, into NexusRun's own folder)")
+	}
+	if r.Model.IsOllama() && hub.ModelPresent(home, r.Model) != nil {
+		downloads = append(downloads, fmt.Sprintf("%s through %s", r.Model.Name, r.Model.PullCommand()))
+	} else if !r.Model.IsOllama() && hub.ModelPresent(home, r.Model) != nil {
+		downloads = append(downloads, fmt.Sprintf("%s (%s) from %s", r.Model.Name, hub.Human(r.Model.Bytes), r.Model.Origin()))
 		if free := hub.FreeBytes(home); free >= 0 && free < r.Model.Bytes+r.Source.Bytes {
 			return fmt.Errorf("the model needs %s and %s is free in %s", hub.Human(r.Model.Bytes), hub.Human(free), home)
 		}
-		s := &store.Store{Root: home}
-		if _, err := s.ResolveContext(cmd.Context(), r.Model.Source, r.Model.Digest, func(done, total int64) {
-			fmt.Fprintf(os.Stderr, "\r  model %s / %s", hub.Human(done), hub.Human(total))
-		}); err != nil {
-			fmt.Fprintln(os.Stderr)
+	}
+	if len(downloads) > 0 && !yes {
+		ok, err := confirm(cmd, "Download "+strings.Join(downloads, " and ")+"?")
+		if err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr)
+		if !ok {
+			return fmt.Errorf("the app needs these downloads; rerun and accept them, or pass --yes")
+		}
 	}
 	in := &hub.Installer{Home: home, Logf: logf, Progress: func(done, total int64) {
 		fmt.Fprintf(os.Stderr, "\r  %s / %s", hub.Human(done), hub.Human(total))
 		if done == total {
 			fmt.Fprintln(os.Stderr)
 		}
-	}}
-	rec, changed, err := in.Install(cmd.Context(), hub.Request{App: a, Release: r, KeyID: l.KeyID, Catalog: l.Location, From: from})
+	}, CheckModel: func(*hub.Model) error { return nil }}
+	st, err := in.Begin(cmd.Context(), hub.Request{App: a, Release: r, KeyID: l.KeyID, Catalog: l.Location, From: from})
 	if err != nil {
 		return err
 	}
-	if !changed {
-		fmt.Printf("%s@%s is already installed.\n", a.ID, rec.Version)
-	} else {
-		fmt.Printf("Installed %s@%s in %s\n", a.ID, rec.Version, rec.Dir)
+	activated := false
+	defer func() {
+		if !activated {
+			st.Discard()
+		}
+	}()
+	if st.Same != nil {
+		activated = true
+		st.Discard()
+		fmt.Printf("%s@%s is already installed.\n", a.ID, st.Same.Version)
+		fmt.Printf("Run it:    %s hub run %s -- --help\n", binName, a.ID)
+		return nil
 	}
+	s, err := store.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	lastPct := map[string]int64{}
+	req := installer.Request{Models: true, Runtime: needEngine, RunTests: true, Progress: func(kind, message string, done, total int64) {
+		if done > 0 && total > 0 {
+			pct := 100 * done / total
+			if last, ok := lastPct[kind]; ok && last == pct {
+				return
+			}
+			lastPct[kind] = pct
+			fmt.Fprintf(os.Stderr, "[%s] %s — %d%%\n", kind, message, pct)
+		} else if done == 0 {
+			fmt.Fprintf(os.Stderr, "[%s] %s\n", kind, message)
+		}
+	}}
+	result, err := installer.Apply(cmd.Context(), s, st.Dir, req)
+	if err != nil {
+		return err
+	}
+	for _, c := range result.Checks {
+		if c.Status == installer.ActionRequired || c.Status == installer.Blocked {
+			return fmt.Errorf("%s: %s", c.Summary, c.Detail)
+		}
+	}
+	t := result.Tests
+	if t != nil {
+		fmt.Printf("Acceptance tests: %d passed, %d failed on %s/%s\n", t.Passed, t.Failed, t.Backend, t.Device)
+	}
+	if reason := t.GateFailure(); reason != "" {
+		cur := "Nothing was activated."
+		if rec, _ := hub.Get(home, a.ID); rec != nil && rec.Current() && rec.Version != r.Version {
+			cur = rec.Version + " stays active."
+		}
+		return fmt.Errorf("%s %s did not pass its acceptance tests on this computer (%s). %s", a.Name, r.Version, reason, cur)
+	}
+	rec, err := in.Activate(st, t.HubEvaluation(r.Model.Digest, runtimeName()))
+	if err != nil {
+		return err
+	}
+	activated = true
+	fmt.Printf("Installed %s@%s in %s\n", a.ID, rec.Version, rec.Dir)
 	fmt.Printf("Run it:    %s hub run %s -- --help\n", binName, a.ID)
 	fmt.Printf("Test it:   %s hub test %s\n", binName, a.ID)
 	fmt.Printf("Build it:  %s build %s\n", binName, rec.Dir)
