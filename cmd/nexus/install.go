@@ -71,12 +71,20 @@ set" when shell history is a concern.`,
 					return nil
 				}
 			}
+			// A download reports every chunk; print a line only when the
+			// whole percentage changes, so a log of the install stays short.
+			lastPct := map[string]int64{}
 			req.Progress = func(kind, message string, done, total int64) {
 				if jsonOut {
 					return
 				}
 				if done > 0 && total > 0 {
-					fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s — %.0f%%\n", kind, message, 100*float64(done)/float64(total))
+					pct, key := 100*done/total, kind+"\x00"+message
+					if last, ok := lastPct[key]; ok && last == pct {
+						return
+					}
+					lastPct[key] = pct
+					fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s — %d%%\n", kind, message, pct)
 				} else if done == 0 {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s\n", kind, message)
 				}

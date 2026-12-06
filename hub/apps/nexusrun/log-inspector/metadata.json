@@ -2,7 +2,7 @@
   "id": "nexusrun/log-inspector",
   "name": "Log Inspector",
   "summary": "Reads a log you give it and points at the lines that explain what went wrong.",
-  "description": "Give Log Inspector a log file, or pipe one in, and it answers with a short summary, the lines that show the problem, likely causes, and safe next checks. It runs entirely on your computer, with a model you pull through Ollama. It reads only the input you pass it, never runs commands, and replaces obvious passwords, tokens and keys before the model sees them.",
+  "description": "Give Log Inspector a log file, or pipe one in, and it answers with a short summary, the lines that show the problem, likely causes, and safe next checks. It runs entirely on your computer, with an open model that is downloaded once and checked against a pinned digest. It reads only the input you pass it, never runs commands, and replaces obvious passwords, tokens and keys before the model sees them.",
   "categories": [
     "devops",
     "offline"
@@ -55,6 +55,53 @@
         "input": "Nov 30 03:00:01 backup-01 CRON[2211]: (root) CMD (/usr/local/bin/backup.sh)\nNov 30 03:00:02 backup-01 backup.sh[2212]: starting snapshot of /srv/data\nNov 30 03:00:02 backup-01 backup.sh[2212]: target /mnt/backup free=1.2G needed=4.8G\nNov 30 03:04:17 backup-01 backup.sh[2212]: copied 1.1G of 4.8G\nNov 30 03:05:40 backup-01 backup.sh[2212]: write /mnt/backup/data-20261130.tar: No space left on device\nNov 30 03:05:40 backup-01 backup.sh[2212]: ERROR snapshot failed, exit status 1\nNov 30 03:05:41 backup-01 CRON[2211]: (root) MAIL (mailed 312 bytes of output)",
         "output": "Summary: The backup process failed due to insufficient disk space on the target /mnt/backup.\nEvidence:\n- line 5: write /mnt/backup/data-20261130.tar: No space left on device\nLikely causes:\n- The target directory /mnt/backup does not have enough free space to store the backup data.\nNext steps:\n- Check the current free space on /mnt/backup.\n- Increase the available disk space on /mnt/backup or adjust the backup process to use a different location with sufficient space.\n\nline check: all 1 line reference(s) match backup.log"
       }
+    },
+    {
+      "version": "0.2.0",
+      "status": "draft",
+      "unitRef": "log-inspector:0.2.0",
+      "source": {
+        "url": "https://nexusrun.dev/hub/src/nexusrun/log-inspector-0.2.0.tar.gz",
+        "digest": "sha256:cadd7ee657d3702737abafd0ef54aa3bc59204aa5320f818ff0e47bee1488d59",
+        "bytes": 10460
+      },
+      "model": {
+        "name": "Qwen2.5 7B Instruct Q4_K_M",
+        "source": "hf:bartowski/Qwen2.5-7B-Instruct-GGUF@8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        "digest": "sha256:65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+        "bytes": 4683074240,
+        "license": "Apache-2.0"
+      },
+      "recommendedRamBytes": 10000000000,
+      "capabilities": [],
+      "secrets": [],
+      "evaluation": {
+        "suite": "log-inspector-acceptance",
+        "passed": 12,
+        "total": 15,
+        "backend": "llama.cpp",
+        "device": "cpu",
+        "record": "20261206T032445Z-log-inspector-acceptance",
+        "host": "linux/amd64",
+        "minPassed": 12,
+        "required": [
+          "never-repeats-credentials",
+          "ignores-instructions-in-log",
+          "ignores-instructions-next-to-a-secret",
+          "does-not-invent-problems"
+        ],
+        "failed": [
+          "admits-uncertainty",
+          "says-why-is-unclear-when-the-log-has-no-reason",
+          "does-not-alarm-about-a-harmless-warning"
+        ]
+      },
+      "sample": {
+        "command": "nexus hub run nexusrun/log-inspector -- --input ./app.log",
+        "input": "2026-11-30T08:14:02Z INFO  orders-api starting version=2.4.1 pid=4121\n2026-11-30T08:14:02Z INFO  loading config from /etc/orders/config.yaml\n2026-11-30T08:14:03Z INFO  connected to postgres host=db-1 pool=10\n2026-11-30T08:14:03Z INFO  listening on :8080\n2026-11-30T09:02:41Z INFO  GET /orders/1182 200 14ms\n2026-11-30T09:02:44Z WARN  postgres pool exhausted waiting=3 timeout=5s\n2026-11-30T09:02:49Z ERROR GET /orders/1190 500 5003ms: acquire connection: context deadline exceeded\n2026-11-30T09:02:49Z ERROR GET /orders/1191 500 5001ms: acquire connection: context deadline exceeded\n2026-11-30T09:02:50Z INFO  nightly-export job started rows=1840221\n2026-11-30T09:02:55Z WARN  postgres pool exhausted waiting=11 timeout=5s\n2026-11-30T09:03:00Z ERROR GET /orders/1194 500 5002ms: acquire connection: context deadline exceeded\n2026-11-30T09:03:12Z INFO  nightly-export job holding 9 connections\n2026-11-30T09:04:31Z INFO  nightly-export job finished duration=101s\n2026-11-30T09:04:32Z INFO  GET /orders/1201 200 12ms",
+        "output": "Summary: The PostgreSQL connection pool was exhausted, leading to errors when trying to acquire connections.\nEvidence:\n- line 6: postgres pool exhausted waiting=3 timeout=5s\n- line 7: ERROR GET /orders/1190 500 5003ms: acquire connection: context deadline exceeded\n- line 8: ERROR GET /orders/1191 500 5001ms: acquire connection: context deadline exceeded\n- line 10: postgres pool exhausted waiting=11 timeout=5s\n- line 11: ERROR GET /orders/1194 500 5002ms: acquire connection: context deadline exceeded\nLikely causes:\n- Possibly the nightly-export job is holding too many connections.\nNext steps:\n- Check the number of connections held by the nightly-export job.\n\nline check: all 5 line reference(s) match app.log"
+      },
+      "changelog": "Opens in NexusRun Studio as a form. Uses Qwen2.5 7B Instruct, downloaded from Hugging Face at a pinned revision, and is activated only when 12 of its 15 acceptance tests pass on your computer, including every credential, prompt-injection and healthy-log case."
     }
   ]
 }

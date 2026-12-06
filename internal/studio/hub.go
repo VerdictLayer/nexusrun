@@ -520,7 +520,7 @@ func (p *project) hubImport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	fail(w, http.StatusUnprocessableEntity, "That file is not the source of any release in the verified catalog (%s). It may be incomplete, for another version, or not from the Hub.", digest[:19]+"…")
+	fail(w, http.StatusUnprocessableEntity, "That file is not the source of any release in the verified catalog (%s). It may be incomplete or not from the Hub, or it may be newer than the catalog this computer last verified: open the Hub while online to update it, then try again.", digest[:19]+"…")
 }
 
 // ---- jobs ------------------------------------------------------------------
