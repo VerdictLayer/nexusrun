@@ -58,7 +58,8 @@
     },
     {
       "version": "0.2.0",
-      "status": "draft",
+      "status": "published",
+      "published": "2026-12-05",
       "unitRef": "log-inspector:0.2.0",
       "source": {
         "url": "https://nexusrun.dev/hub/src/nexusrun/log-inspector-0.2.0.tar.gz",
