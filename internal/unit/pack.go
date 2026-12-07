@@ -30,6 +30,7 @@ import (
 	"oras.land/oras-go/v2/registry/remote/retry"
 
 	"github.com/verdictlayer/nexusrun/internal/credentials"
+	"github.com/verdictlayer/nexusrun/internal/docs"
 	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
@@ -96,6 +97,20 @@ func Build(ctx context.Context, s *store.Store, dir string, opts BuildOptions) (
 	m, err := manifest.Load(dir)
 	if err != nil {
 		return nil, err
+	}
+	if m.Documents != nil {
+		// Shipped documents travel in the source layer; check now, not on
+		// every computer that installs the unit, that each one can be read.
+		files, err := docs.ReadSources(dir, m.Documents.Sources)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if isIgnored(f.Path) {
+				return nil, fmt.Errorf("documents: %s is in a folder the unit packer leaves out; move it", f.Path)
+			}
+		}
+		logf("shipping %d document(s) from %s", len(files), strings.Join(m.Documents.Sources, ", "))
 	}
 
 	ociStore, err := oci.New(s.UnitsDir())

@@ -1,0 +1,34 @@
+apiVersion: nexusrun.dev/v1
+name: store-procedures
+version: 0.1.0
+description: Answers store staff's questions from the chain's own procedures, citing the file and page or lines
+license: Apache-2.0
+
+models:
+  - id: main
+    source: hf:bartowski/Qwen2.5-7B-Instruct-GGUF@8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q4_K_M.gguf
+    sha256: 65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423
+    size_bytes: 4683074240
+    context: 8192
+    temperature: 0
+
+# The documents travel inside the signed release, so every store answers
+# from the same edition. Each host indexes their text when it tests the
+# release, before it activates it.
+capabilities: [documents]
+documents:
+  sources: [docs/]
+
+entrypoint:
+  type: chat
+  system_prompt: |
+    Always answer in English. Keep claims short and factual.
+
+hardware:
+  prefer: [cpu]
+
+installation:
+  targets:
+    - os: linux
+      arch: amd64
+      device: cpu

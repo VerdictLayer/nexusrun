@@ -529,11 +529,11 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 		devices = []string{config.Device}
 		prefer = devices
 	}
-	// A documents app is accepted on its real path: retrieval over the
-	// suite's documents and the citation checks, not a bare prompt.
+	// A documents app is accepted on its real path: retrieval over its
+	// documents and the citation checks, not a bare prompt.
 	var generate func(context.Context, engine.Backend, engine.Request) (*engine.Result, error)
 	if slices.Contains(l.m.Capabilities, "documents") {
-		g, cleanup, derr := docs.EvalGenerator(suite, l.m.Ref(), l.m.Entrypoint.SystemPrompt)
+		g, cleanup, derr := docs.EvalGenerator(suite, l.m, l.src)
 		if derr != nil {
 			return nil, derr
 		}

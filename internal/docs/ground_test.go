@@ -200,7 +200,7 @@ func TestUnmatchedWordsExplainRefusals(t *testing.T) {
 	// An answered question does not carry the note.
 	g = &stubGen{replies: []string{goodLockout}}
 	ans, _ = Ask(context.Background(), snap, "What is the powerful lockout code?", g.gen, AskOptions{})
-	if ans.Status != StatusAnswered || len(ans.Limitations) != 0 {
+	if ans.Status != StatusAnswered || strings.Contains(strings.Join(ans.Limitations, " "), "powerful") {
 		t.Errorf("answered: %+v", ans)
 	}
 }

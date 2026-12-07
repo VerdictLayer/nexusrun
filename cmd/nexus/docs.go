@@ -561,36 +561,4 @@ Give - as the question to read it from standard input.`,
 	return cmd
 }
 
-func printAnswer(ans *docs.Answer) {
-	switch ans.Status {
-	case docs.StatusInsufficient:
-		fmt.Println("The documents do not answer this.")
-	case docs.StatusConflicting:
-		fmt.Println("The documents disagree:")
-	case docs.StatusUnverified:
-		fmt.Println("No verified answer. The model's reply could not be checked against the documents:")
-		for _, p := range ans.Problems {
-			fmt.Printf("  - %s\n", p)
-		}
-		fmt.Println("\nPassages that match the question:")
-		for _, e := range ans.Evidence {
-			fmt.Printf("\n[%s] %s\n", e.ID, e.Cite)
-			for _, l := range strings.Split(e.Text, "\n") {
-				fmt.Printf("    %s\n", l)
-			}
-		}
-		return
-	}
-	for i, c := range ans.Claims {
-		fmt.Printf("%d. %s\n", i+1, c.Text)
-		for _, ct := range c.Citations {
-			fmt.Printf("   %s: \"%s\"\n", ct.Cite, ct.Quote)
-		}
-	}
-	for _, l := range ans.Limitations {
-		fmt.Printf("Note: %s\n", l)
-	}
-	if ans.Omitted > 0 {
-		fmt.Printf("Note: %d more matching passages did not fit the model's context.\n", ans.Omitted)
-	}
-}
+func printAnswer(ans *docs.Answer) { fmt.Print(docs.FormatAnswer(ans)) }

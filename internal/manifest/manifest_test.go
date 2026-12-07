@@ -229,3 +229,30 @@ func TestDocumentsCapability(t *testing.T) {
 		t.Errorf("script unit with documents: %v", err)
 	}
 }
+
+func TestDocumentsSources(t *testing.T) {
+	base := valid + "capabilities: [documents]\n"
+	m, err := Parse([]byte(base + "documents:\n  sources: [docs/, manuals/guide.pdf]\n"))
+	if err != nil {
+		t.Fatalf("valid documents block refused: %v", err)
+	}
+	if got := m.Documents.Sources; len(got) != 2 || got[0] != "docs/" {
+		t.Fatalf("sources = %v", got)
+	}
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"no capability", valid + "documents:\n  sources: [docs/]\n", "needs the documents capability"},
+		{"no sources", base + "documents:\n  sources: []\n", "list at least one"},
+		{"absolute", base + "documents:\n  sources: [/etc]\n", "relative path inside the unit"},
+		{"escapes", base + "documents:\n  sources: [docs/../../x]\n", "relative path inside the unit"},
+		{"backslash", base + "documents:\n  sources: ['..\\x']\n", "relative path inside the unit"},
+		{"twice", base + "documents:\n  sources: [docs, docs/]\n", "listed twice"},
+		{"tools", base + "tools:\n  - name: t\n    exec: {type: script, command: [t.sh]}\n", "tools are not used by a documents unit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

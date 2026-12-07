@@ -7,50 +7,48 @@ import (
 
 	"github.com/verdictlayer/nexusrun/internal/engine"
 	"github.com/verdictlayer/nexusrun/internal/eval"
+	"github.com/verdictlayer/nexusrun/internal/manifest"
 )
 
 // EvalGenerator scores a documents app's eval suite on its real path: the
-// suite's documents are indexed into a throwaway collection, and each case's
-// prompt is asked of it through the same retrieval, prompt and citation
-// checks as `nexus docs ask`. The returned text is RenderAnswer's, which the
-// suite's assertions check. `nexus eval`, `nexus hub install` and Studio's
-// install all use it, so an app is accepted on the path its users run.
-// cleanup removes the collection.
-func EvalGenerator(suite *eval.Suite, unitRef, guidance string) (func(context.Context, engine.Backend, engine.Request) (*engine.Result, error), func(), error) {
-	files := suite.DocumentFiles()
+// suite's documents, or when it lists none the unit's own shipped documents
+// (manifest documents.sources, read from dir), are indexed into a throwaway
+// collection, and each case's prompt is asked of it through the same
+// retrieval, prompt and citation checks as `nexus docs ask`. `nexus eval`,
+// `nexus install`, `nexus hub install` and Studio's install all use it, so an
+// app is accepted on the path its users run. cleanup removes the collection.
+func EvalGenerator(suite *eval.Suite, m *manifest.Manifest, dir string) (func(context.Context, engine.Backend, engine.Request) (*engine.Result, error), func(), error) {
+	var files []SourceFile
+	for _, f := range suite.DocumentFiles() {
+		files = append(files, SourceFile{Path: f.Path, Data: f.Data})
+	}
+	if len(files) == 0 && m.Documents != nil {
+		var err error
+		if files, err = ReadSources(dir, m.Documents.Sources); err != nil {
+			return nil, nil, err
+		}
+	}
 	if len(files) == 0 {
-		return nil, nil, fmt.Errorf("%s answers from documents, so its eval suite must list documents: to index", unitRef)
+		return nil, nil, fmt.Errorf("%s answers from documents, so its eval suite must list documents: to index, or the unit must ship some (documents.sources)", m.Ref())
 	}
 	tmp, err := os.MkdirTemp("", "nexus-docs-eval-*")
 	if err != nil {
 		return nil, nil, err
 	}
 	cleanup := func() { os.RemoveAll(tmp) }
-	ds := NewStore(tmp)
-	col, err := ds.Create("evaluation")
+	snap, err := BuildCollection(NewStore(tmp), "evaluation", files)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	var parsed []*Document
-	for _, f := range files {
-		d, err := ParseBytes(f.Path, f.Data, DefaultLimits)
-		if err != nil {
-			cleanup()
-			return nil, nil, fmt.Errorf("documents: %w", err)
-		}
-		parsed = append(parsed, d)
-	}
-	if _, err := ds.Import(col.ID, parsed); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	snap, err := ds.Snapshot(col.ID)
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	generate := func(ctx context.Context, b engine.Backend, req engine.Request) (*engine.Result, error) {
+	return SnapshotGenerator(snap, m.Entrypoint.SystemPrompt), cleanup, nil
+}
+
+// SnapshotGenerator answers each eval case's prompt as a question of snap,
+// on the backend and model the eval runs, and returns RenderAnswer's text,
+// which suite assertions check. guidance is the unit's system prompt.
+func SnapshotGenerator(snap *Snapshot, guidance string) func(context.Context, engine.Backend, engine.Request) (*engine.Result, error) {
+	return func(ctx context.Context, b engine.Backend, req engine.Request) (*engine.Result, error) {
 		var last *engine.Result
 		var tokens int
 		gen := func(ctx context.Context, system, user string, maxTokens int, schema string) (string, error) {
@@ -79,5 +77,4 @@ func EvalGenerator(suite *eval.Suite, unitRef, guidance string) (func(context.Co
 		out.TokensOut = tokens
 		return out, nil
 	}
-	return generate, cleanup, nil
 }

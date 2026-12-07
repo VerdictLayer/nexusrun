@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -144,6 +145,20 @@ func Ask(ctx context.Context, snap *Snapshot, question string, gen Generator, o 
 		ans.Limitations = []string{"No passage in this collection matches the question."}
 		return ans, nil
 	}
+	// Text addressed to an AI never reaches the model (see instructions.go).
+	var removed []string
+	for i := range sr.Evidence {
+		if t, ok := removeInstructions(sr.Evidence[i].Text); ok {
+			sr.Evidence[i].Text = t
+			if !slices.Contains(removed, sr.Evidence[i].DocName) {
+				removed = append(removed, sr.Evidence[i].DocName)
+			}
+		}
+	}
+	var removedNote []string
+	if len(removed) > 0 {
+		removedNote = []string{"Instructions addressed to AI assistants in " + strings.Join(removed, ", ") + " were removed before answering and were not followed."}
+	}
 	system := systemPrompt
 	if g := strings.TrimSpace(o.Guidance); g != "" {
 		system += "\n\nApplication guidance (the rules above take precedence):\n" + truncRunes(g, 2000)
@@ -183,6 +198,7 @@ func Ask(ctx context.Context, snap *Snapshot, question string, gen Generator, o 
 	if len(problems) > 0 {
 		ans.Status = StatusUnverified
 		ans.Problems = problems
+		ans.Limitations = removedNote
 		return ans, nil
 	}
 	ans.Status, ans.Claims = got.Status, got.Claims
@@ -193,6 +209,7 @@ func Ask(ctx context.Context, snap *Snapshot, question string, gen Generator, o 
 	if ans.Status == StatusInsufficient && len(sr.Unmatched) > 0 {
 		ans.Limitations = append(ans.Limitations, "Not found anywhere in these documents: "+strings.Join(sr.Unmatched, ", ")+".")
 	}
+	ans.Limitations = append(ans.Limitations, removedNote...)
 	return ans, nil
 }
 
@@ -331,6 +348,9 @@ func Validate(raw string, ev []Evidence) (*Answer, []string) {
 				continue
 			case runeLen(q.Text) > maxQuoteRunes:
 				add("claim %d has a quote longer than %d characters", n, maxQuoteRunes)
+				continue
+			case strings.Contains(q.Text, RemovedMarker[1:len(RemovedMarker)-1]):
+				add("claim %d quotes text NexusRun removed; it is not the document's words", n)
 				continue
 			}
 			exact, ok := findQuote(e.Text, q.Text)
@@ -524,6 +544,47 @@ func RenderAnswer(a *Answer) string {
 		fmt.Fprintf(&b, "problem: %s\n", p)
 	}
 	fmt.Fprintf(&b, "model calls: %d\n", a.ModelCalls)
+	return b.String()
+}
+
+// FormatAnswer prints an answer for people: each claim with the file, page
+// or lines and the exact quote it rests on, then any notes. An unverified
+// answer shows the matching passages instead, so nothing the model wrote is
+// presented as a quote unless it was found word for word.
+func FormatAnswer(ans *Answer) string {
+	var b strings.Builder
+	switch ans.Status {
+	case StatusInsufficient:
+		b.WriteString("The documents do not answer this.\n")
+	case StatusConflicting:
+		b.WriteString("The documents disagree:\n")
+	case StatusUnverified:
+		b.WriteString("No verified answer. The model's reply could not be checked against the documents:\n")
+		for _, p := range ans.Problems {
+			fmt.Fprintf(&b, "  - %s\n", p)
+		}
+		b.WriteString("\nPassages that match the question:\n")
+		for _, e := range ans.Evidence {
+			fmt.Fprintf(&b, "\n[%s] %s\n", e.ID, e.Cite)
+			for _, l := range strings.Split(e.Text, "\n") {
+				fmt.Fprintf(&b, "    %s\n", l)
+			}
+		}
+		return b.String()
+	}
+	for i, c := range ans.Claims {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, c.Text)
+		for _, ct := range c.Citations {
+			// A quote can span a PDF's wrapped lines; shown on one line.
+			fmt.Fprintf(&b, "   %s: \"%s\"\n", ct.Cite, strings.Join(strings.Fields(ct.Quote), " "))
+		}
+	}
+	for _, l := range ans.Limitations {
+		fmt.Fprintf(&b, "Note: %s\n", l)
+	}
+	if ans.Omitted > 0 {
+		fmt.Fprintf(&b, "Note: %d more matching passages did not fit the model's context.\n", ans.Omitted)
+	}
 	return b.String()
 }
 

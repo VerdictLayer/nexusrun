@@ -313,6 +313,16 @@ type Manifest struct {
 	Capabilities []string             `yaml:"capabilities,omitempty"`
 	Hardware     Hardware             `yaml:"hardware,omitempty"`
 	Installation Installation         `yaml:"installation,omitempty"`
+	Documents    *Documents           `yaml:"documents,omitempty"`
+}
+
+// Documents are files a documents unit ships in its own source and answers
+// from, so one signed release carries the same documents to every computer
+// that runs it. Sources are files or folders inside the unit directory; a
+// folder contributes every PDF, Markdown and text file under it. Only their
+// extracted text is indexed on the computer that runs the release.
+type Documents struct {
+	Sources []string `yaml:"sources"`
 }
 
 // MCPNames returns server names in a stable order.
@@ -420,6 +430,7 @@ func (m *Manifest) Validate() error {
 			errs = append(errs, fmt.Sprintf("capabilities[%d]: documents is only for chat units; the runtime does the reading, not a script", i))
 		}
 	}
+	errs = append(errs, m.validateDocuments()...)
 	errs = append(errs, m.validateTools()...)
 	errs = append(errs, m.validateSecrets()...)
 	errs = append(errs, m.validateMCP()...)
@@ -668,6 +679,41 @@ func (m *Manifest) validateSecrets() []string {
 			errs = append(errs, fmt.Sprintf("%s: %s is already injected by %s", label, c.EnvName(), prev))
 		}
 		claimed[c.EnvName()] = label
+	}
+	return errs
+}
+
+// validateDocuments checks a unit's shipped documents: they need the
+// documents capability, and every source stays inside the unit directory.
+// A documents unit answers through the runtime's document reader, which
+// offers the model no tools, so declaring any is a mistake.
+func (m *Manifest) validateDocuments() []string {
+	var errs []string
+	docsCap := containsStr(m.Capabilities, "documents")
+	if docsCap && len(m.Tools) > 0 {
+		errs = append(errs, "tools are not used by a documents unit: it answers through the runtime's document reader, which offers the model no tools")
+	}
+	if m.Documents == nil {
+		return errs
+	}
+	if !docsCap {
+		errs = append(errs, "documents: shipping documents needs the documents capability")
+	}
+	if len(m.Documents.Sources) == 0 {
+		errs = append(errs, "documents.sources: list at least one file or folder")
+	}
+	seen := map[string]bool{}
+	for i, src := range m.Documents.Sources {
+		clean := filepath.ToSlash(filepath.Clean(src))
+		switch {
+		case strings.TrimSpace(src) == "":
+			errs = append(errs, fmt.Sprintf("documents.sources[%d]: empty path", i))
+		case filepath.IsAbs(src) || strings.HasPrefix(src, "/") || strings.Contains(src, "\\") || clean == ".." || strings.HasPrefix(clean, "../"):
+			errs = append(errs, fmt.Sprintf("documents.sources[%d]: %q must be a relative path inside the unit directory", i, src))
+		case seen[clean]:
+			errs = append(errs, fmt.Sprintf("documents.sources[%d]: %q is listed twice", i, src))
+		}
+		seen[clean] = true
 	}
 	return errs
 }

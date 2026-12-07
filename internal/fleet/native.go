@@ -13,6 +13,7 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/verdictlayer/nexusrun/internal/agent"
+	"github.com/verdictlayer/nexusrun/internal/docs"
 	"github.com/verdictlayer/nexusrun/internal/engine"
 	"github.com/verdictlayer/nexusrun/internal/eval"
 	"github.com/verdictlayer/nexusrun/internal/hardware"
@@ -92,6 +93,7 @@ type Agent struct {
 	inj     *secrets.Injection
 	tools   []engine.ToolDef
 	scripts *agent.ScriptTools
+	docs    *docs.Snapshot // the release's own documents, for a documents release
 }
 
 // OpenAgent verifies a downloaded release against its digest and readies it
@@ -145,6 +147,11 @@ func (a *Agent) open(ctx context.Context, home, layer string) error {
 	}
 	if err = unit.UnpackSource(ctx, local, r.Digest, a.dir); err != nil {
 		return corrupt
+	}
+	if answersFromDocuments(m) {
+		if a.docs, err = releaseDocuments(home, r, m, a.dir); err != nil {
+			return failure("artifact", err)
+		}
 	}
 	if len(m.Secrets) > 0 || len(m.Config) > 0 {
 		st, err := secrets.Open(&store.Store{Root: home})
@@ -208,6 +215,9 @@ func (a *Agent) run(ctx context.Context, req engine.Request, stream func(string)
 // Chat continues a conversation. The release's own system prompt comes
 // first; a caller's system messages are added to it, never put in its place.
 func (a *Agent) Chat(ctx context.Context, msgs []engine.Message, maxTokens int, stream func(string)) (*agent.Result, error) {
+	if answersFromDocuments(a.Manifest) {
+		return a.ask(ctx, msgs, stream)
+	}
 	system := a.Manifest.Entrypoint.SystemPrompt
 	var rest []engine.Message
 	for _, m := range msgs {
@@ -292,7 +302,16 @@ type tested struct {
 // into an outcome: "ok" only when every test passed.
 func (a *Agent) test(ctx context.Context, suite *eval.Suite, suiteDigest string) (tested, error) {
 	m := a.Manifest
-	report, err := eval.Run(ctx, eval.Options{Suite: suite, UnitRef: m.Ref(), UnitDigest: a.Release.Digest, ModelPath: a.model, ModelRef: a.source, System: m.Entrypoint.SystemPrompt, Context: a.context, Chat: true, Repeats: 1, Devices: []string{"cpu"}, Prefer: []string{"cpu"}, Backends: []engine.Backend{a.backend}, Generate: a.generate})
+	generate := a.generate
+	if answersFromDocuments(m) {
+		g, cleanup, err := a.docsEvalGenerator(suite)
+		if err != nil {
+			return tested{}, err
+		}
+		defer cleanup()
+		generate = g
+	}
+	report, err := eval.Run(ctx, eval.Options{Suite: suite, UnitRef: m.Ref(), UnitDigest: a.Release.Digest, ModelPath: a.model, ModelRef: a.source, System: m.Entrypoint.SystemPrompt, Context: a.context, Chat: true, Repeats: 1, Devices: []string{"cpu"}, Prefer: []string{"cpu"}, Backends: []engine.Backend{a.backend}, Generate: generate})
 	if err != nil {
 		return tested{}, err
 	}

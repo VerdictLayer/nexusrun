@@ -511,6 +511,8 @@ mcp_servers:                       # external tool servers; see MCP.md
       network: false               # cannot exceed the unit's capabilities
 
 capabilities: [network]            # sandbox grants; see below
+documents:                         # documents units only; see below
+  sources: [docs/]                 # unit-relative files or folders
 hardware:
   prefer: [npu, gpu, cpu]          # ordered; first *usable* one wins
   min_memory_gb: 8
@@ -632,12 +634,31 @@ Anything not declared is denied, enforced by the kernel via Landlock.
 | *(none declared)* | Read/write only the unit's own working directory |
 | `network` | Outbound **TCP**. Landlock does not govern UDP, so DNS is not restricted — treat this as "cannot open TCP connections", not a complete network jail |
 | `storage` | Read/write the real user home directory |
+| `documents` | Nothing for scripts or tools. The runtime answers a chat unit's questions from local document collections, with checked citations (`nexus docs ask`, Studio, Fleet) |
 
 Linux only. See [SANDBOXING.md](SANDBOXING.md) for enforcement details
 and limits before trusting it with genuinely hostile code.
 
 Unknown capability names are rejected rather than ignored, so a typo cannot
 read as a grant while granting nothing.
+
+### Documents
+
+A chat unit with the `documents` capability answers from documents through
+the runtime's reader: it retrieves passages, has the model answer from them
+alone, and checks every quote word for word before showing it with the file
+and page or lines. Text in a passage that addresses an AI assistant or tries
+to override its instructions is removed before the model sees it, and the
+answer says so. It declares no tools; the reader offers the model none.
+
+`documents.sources` ships documents inside the unit: files or folders,
+relative to the unit directory, whose PDF, Markdown and text files travel in
+the source layer. Every computer that runs the unit indexes their text and
+answers from them; [Fleet](FLEET.md#answer-from-documents) does so for each
+host before it tests and activates a release. `nexus build` refuses a source
+that is missing, a link, another file type, more than 100 files, or two
+files with the same name (citations name the file, not its folder). An
+acceptance suite with no `documents:` of its own is scored against these.
 
 ### Tools
 

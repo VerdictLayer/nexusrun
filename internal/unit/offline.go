@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/verdictlayer/nexusrun/internal/docs"
 	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
@@ -131,6 +133,19 @@ func validateOffline(ctx context.Context, s *store.Store, ref, target string, mo
 		}
 		if len(m.Tools) > 0 && mode != checkFleet {
 			problems = append(problems, "deployment bundles support chat agents without packaged tools; remove the tools from this unit to bundle it")
+		}
+	}
+	if slices.Contains(m.Capabilities, "documents") {
+		switch {
+		case mode != checkFleet:
+			problems = append(problems, "deployment bundles do not support documents units yet; release it with Fleet")
+		case m.Documents == nil:
+			problems = append(problems, "a documents release answers from the documents it ships; list them in documents.sources")
+		default:
+			// The same check the host makes before indexing them.
+			if _, e := docs.ReadSources(tmp, m.Documents.Sources); e != nil {
+				problems = append(problems, e.Error())
+			}
 		}
 	}
 	inside := func(label, cmd string) {

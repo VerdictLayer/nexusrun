@@ -1164,7 +1164,7 @@ of trusting a published number.`,
 			// so its cases are scored on that whole path, not a bare prompt.
 			var generate func(context.Context, engine.Backend, engine.Request) (*engine.Result, error)
 			if slices.Contains(m.Capabilities, "documents") {
-				g, cleanupDocs, derr := docs.EvalGenerator(suite, m.Ref(), m.Entrypoint.SystemPrompt)
+				g, cleanupDocs, derr := docs.EvalGenerator(suite, m, srcDir)
 				if derr != nil {
 					return derr
 				}
