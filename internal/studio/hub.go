@@ -808,7 +808,7 @@ func (h *hubState) install(ctx context.Context, j *job, pl *installPlan) error {
 		case "model":
 			j.emit("prepare_model", "running", "Downloading "+rel.Model.Name, done, total)
 		case "tests":
-			j.emit("evaluate", "running", message, 0, 0)
+			j.emit("evaluate", "running", message, done, total)
 		default:
 			j.emit(kind, "running", message, done, total)
 		}
@@ -960,7 +960,7 @@ func (p *project) hubAppTest(w http.ResponseWriter, r *http.Request) {
 		res, err := install.Apply(ctx, s, rec.Dir, install.Request{RunTests: true, Models: true, Runtime: !eng.Ready, Progress: func(kind, msg string, done, total int64) {
 			stage := map[string]string{"runtime": "prepare_runtime", "model": "prepare_model"}[kind]
 			if stage == "" {
-				stage, done, total = "evaluate", 0, 0
+				stage = "evaluate"
 			}
 			j.emit(stage, "running", msg, done, total)
 		}})

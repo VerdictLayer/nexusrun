@@ -35,7 +35,7 @@
   .collection { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .collection select { flex: 1; min-width: 220px; width: auto; }
   .collection input[type=text] { flex: 1; min-width: 180px; width: auto; }
-  .filelog { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+  .filelog { margin: 6px 0 0; padding-left: 18px; font-size: 13px; } .filelog .bad { color: var(--bad); }
   .note.bad { color: var(--bad); } .note.warn { color: var(--warn); } .note.ok { color: var(--ok); }
   .status-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   dl.kv { display: grid; grid-template-columns: 170px 1fr; gap: 8px 16px; margin: 0; }
@@ -298,7 +298,7 @@ function reviewPlan(plan) {
     h("h2", { style: { marginTop: "18px" } }, "What will be downloaded"), steps,
     h("p", { class: "note", style: { marginTop: "8px" } }, "Total download: " + human(plan.downloadBytes) + " · free space: " + human(plan.diskFreeBytes) + " · stored in " + plan.storage),
     h("h2", { style: { marginTop: "18px" } }, "Privacy"), h("p", {}, plan.privacy),
-    plan.access?.length ? [h("h2", { style: { marginTop: "18px" } }, "Access"), plan.access.map((x) => h("p", {}, x))] : null,
+    plan.access?.length ? [h("h2", { style: { marginTop: "18px" } }, "Access"), ...plan.access.map((x) => h("p", {}, x))] : null,
     h("h2", { style: { marginTop: "18px" } }, "Testing"), h("p", {}, gate),
     plan.warnings.map((w) => h("p", { class: "note warn" }, w)),
     plan.blockers.map((b) => errorBox(b)),
@@ -345,7 +345,8 @@ function watchJob(jobId, title, stages) {
       last = ev.stage;
       mark(ev.stage, ev.status === "completed" ? "done" : "running", ev.status === "completed" ? "✓" : "●");
       const row = rows[ev.stage];
-      row.msg.textContent = ev.message + (ev.bytesTotal > 0 ? " — " + human(ev.bytesCompleted) + " of " + human(ev.bytesTotal) : ev.bytesCompleted > 0 ? " — " + human(ev.bytesCompleted) : "");
+      row.msg.textContent = ev.message + (ev.stage === "evaluate" ? (ev.bytesTotal > 0 ? " — " + ev.bytesCompleted + " of " + ev.bytesTotal + " cases done" : "")
+        : ev.bytesTotal > 0 ? " — " + human(ev.bytesCompleted) + " of " + human(ev.bytesTotal) : ev.bytesCompleted > 0 ? " — " + human(ev.bytesCompleted) : "");
       row.bar.hidden = !(ev.bytesTotal > 0);
       if (ev.bytesTotal > 0) row.bar.firstChild.style.width = Math.min(100, (100 * ev.bytesCompleted) / ev.bytesTotal).toFixed(1) + "%";
       live.textContent = ev.message;
@@ -590,7 +591,8 @@ function collectionPicker(appId, inp, fid, out) {
       say("Adding " + file.name + " (" + (i + 1) + " of " + files.length + ")…");
       const line = h("li", {}, file.name + ": ");
       log.append(line);
-      if (file.size > 50 * 1024 * 1024) { line.append("larger than 50 MB, skipped"); continue; }
+      if (!/\.(pdf|md|markdown|txt)$/i.test(file.name)) { line.append(h("span", { class: "bad" }, "not a PDF, Markdown or text file, skipped")); continue; }
+      if (file.size > 50 * 1024 * 1024) { line.append(h("span", { class: "bad" }, "larger than 50 MB, skipped")); continue; }
       try {
         const r = await api("POST", "/api/docs/files", { collection: col, fileName: file.name, data: await base64Of(file) });
         if (r.status === "added") { added++; line.append("added" + (r.pages ? " (" + r.pages + " pages)" : r.lines ? " (" + r.lines + " lines)" : "")); }

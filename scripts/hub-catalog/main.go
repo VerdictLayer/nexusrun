@@ -397,6 +397,9 @@ func pack(args []string) error {
 		UnitRef: m.Ref(),
 		Source:  &hub.AppSource{URL: *url, Digest: "sha256:" + hex.EncodeToString(sum[:]), Bytes: int64(len(data))},
 		Model:   &hub.Model{Source: mod.Source, Digest: digest, Bytes: mod.SizeBytes},
+		// The release lists what the source declares; CheckSource requires
+		// the two to agree.
+		Capabilities: append([]string{}, m.Capabilities...),
 	}
 	// Check the archive exactly as a client will.
 	tmp, err := os.MkdirTemp("", "hub-pack-check-")
@@ -417,7 +420,7 @@ func pack(args []string) error {
 			fmt.Fprintf(os.Stderr, "model size unknown (%v); pull it and pack again\n", err)
 		}
 	}
-	out2 := map[string]any{"unitRef": rel.UnitRef, "source": rel.Source, "model": rel.Model, "files": files}
+	out2 := map[string]any{"unitRef": rel.UnitRef, "source": rel.Source, "model": rel.Model, "capabilities": rel.Capabilities, "files": files}
 	// The acceptance gate goes into the release's evaluation, so it can be
 	// shown before installing; it must match the suite in the source.
 	if path, err := eval.Discover(tmp); err == nil {

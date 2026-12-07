@@ -107,3 +107,35 @@ func TestInspectMarksCachedLocalModelReady(t *testing.T) {
 		t.Fatalf("model check=%+v", p.Checks[0])
 	}
 }
+
+func TestTestsProgressCountsFinishedCases(t *testing.T) {
+	type ev struct {
+		msg         string
+		done, total int64
+	}
+	var got []ev
+	p := testsProgress(func(kind, msg string, done, total int64) {
+		if kind != "tests" {
+			t.Errorf("kind = %q", kind)
+		}
+		got = append(got, ev{msg, done, total})
+	}, 2)
+	p("evaluating %d cases on %s/%s (%d repeat(s))…", 2, "llama.cpp", "cpu", 1)
+	p("  [%d/%d] %-40s %s", 1, 2, "first", "pass")
+	p("  [%d/%d] %-40s %s", 2, 2, "second", "FAIL")
+	p("  [%d/%d] %-40s %s", 1, 2, "first", "pass") // a second backend
+	want := []ev{
+		{"evaluating 2 cases on llama.cpp/cpu (1 repeat(s))…", 0, 2},
+		{"[1/2] first pass", 1, 2},
+		{"[2/2] second FAIL", 2, 2},
+		{"[1/2] first pass", 2, 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d events, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("event %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

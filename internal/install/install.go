@@ -540,7 +540,7 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 		defer cleanup()
 		generate = g
 	}
-	rep, err := eval.Run(ctx, eval.Options{Suite: suite, SuitePath: path, UnitRef: l.m.Ref(), ModelPath: modelPath, ModelRef: source, System: l.m.Entrypoint.SystemPrompt, Context: ctxLen, Chat: true, Devices: devices, Prefer: prefer, Generate: generate, Progress: func(f string, a ...any) { emit("tests", fmt.Sprintf(f, a...), 0, int64(len(suite.Cases))) }})
+	rep, err := eval.Run(ctx, eval.Options{Suite: suite, SuitePath: path, UnitRef: l.m.Ref(), ModelPath: modelPath, ModelRef: source, System: l.m.Entrypoint.SystemPrompt, Context: ctxLen, Chat: true, Devices: devices, Prefer: prefer, Generate: generate, Progress: testsProgress(emit, len(suite.Cases))})
 	if err != nil {
 		return nil, err
 	}
@@ -585,4 +585,17 @@ func sourceForStore(source, unitDir string) string {
 		return source
 	}
 	return filepath.Join(unitDir, filepath.FromSlash(source))
+}
+
+// testsProgress reports the acceptance tests as they run, with the number of
+// cases finished, so a long run shows how far it has got. eval reports one
+// "  [i/n] name status" line per finished case.
+func testsProgress(emit func(kind, message string, done, total int64), cases int) func(string, ...any) {
+	done := 0
+	return func(f string, a ...any) {
+		if strings.HasPrefix(f, "  [%d/%d]") && done < cases {
+			done++
+		}
+		emit("tests", strings.Join(strings.Fields(fmt.Sprintf(f, a...)), " "), int64(done), int64(cases))
+	}
 }
