@@ -11,10 +11,15 @@ type SearchOptions struct {
 	Max         int // evidence returned (PRD: up to 8)
 	PerDocument int // most evidence from one document, so one long file cannot crowd out the rest
 	TokenBudget int // estimated tokens of evidence text allowed; 0 means no limit
+	// MinRelative drops candidates scoring below this fraction of the best
+	// one. Passages that share only a common word with the question would
+	// otherwise fill the model's context with distractors and slow every
+	// answer. It is a ranking heuristic, tuned on evaluation fixtures.
+	MinRelative float64
 }
 
 // DefaultSearchOptions follow the PRD's initial values.
-var DefaultSearchOptions = SearchOptions{Candidates: 20, Max: 8, PerDocument: 4}
+var DefaultSearchOptions = SearchOptions{Candidates: 20, Max: 8, PerDocument: 4, MinRelative: 0.25}
 
 // MaxQuestionBytes is the PRD's question input limit.
 const MaxQuestionBytes = 4 << 10
@@ -27,6 +32,7 @@ type Evidence struct {
 	ChunkID  string  `json:"chunkId"`
 	DocID    string  `json:"documentId"`
 	DocName  string  `json:"document"`
+	DocTitle string  `json:"documentTitle,omitempty"`
 	Revision string  `json:"revision"` // content digest of the document
 	Locator  Locator `json:"locator"`
 	Cite     string  `json:"cite"` // "guide.pdf · p. 12", derived from metadata
@@ -44,6 +50,11 @@ type SearchResult struct {
 	// token budget; the caller must say the context was insufficient rather
 	// than imply it saw everything.
 	Omitted int `json:"omitted,omitempty"`
+	// Unmatched lists the question's content words that occur nowhere in
+	// the collection. A question about a "boiler" in documents that never
+	// mention one cannot be answered from them, however well other words
+	// match.
+	Unmatched []string `json:"unmatched,omitempty"`
 }
 
 // Search retrieves evidence for question from this snapshot only. Overlapping
@@ -67,13 +78,18 @@ func (snap *Snapshot) Search(question string, o SearchOptions) (*SearchResult, e
 	if o.PerDocument <= 0 {
 		o.PerDocument = o.Max
 	}
-	res := &SearchResult{Question: question, Generation: snap.Meta.Generation, Evidence: []Evidence{}}
+	res := &SearchResult{Question: question, Generation: snap.Meta.Generation, Evidence: []Evidence{},
+		Unmatched: snap.Index.Unmatched(question)}
 	perDoc := map[string]int{}
 	var picked []StoredChunk
 	tokens := 0
-	for rank, h := range snap.Index.Search(question, o.Candidates) {
+	hits := snap.Index.Search(question, o.Candidates)
+	for rank, h := range hits {
 		if h.Chunk < 0 || h.Chunk >= len(snap.Chunks) {
 			continue // index and chunks disagree; never index out of range
+		}
+		if o.MinRelative > 0 && h.Score < o.MinRelative*hits[0].Score {
+			break // hits are sorted, so the rest are weaker still
 		}
 		sc := snap.Chunks[h.Chunk]
 		if overlapsAny(sc, picked) || perDoc[sc.Doc] >= o.PerDocument {
@@ -99,6 +115,7 @@ func (snap *Snapshot) Search(question string, o SearchOptions) (*SearchResult, e
 			ChunkID:  sc.Chunk.ID,
 			DocID:    doc.ID,
 			DocName:  doc.Name,
+			DocTitle: doc.Title,
 			Revision: doc.Digest,
 			Locator:  sc.Chunk.Locator,
 			Cite:     doc.Name + " · " + sc.Chunk.Locator.String(),

@@ -99,3 +99,48 @@ func TestCitesInputAssertion(t *testing.T) {
 		t.Fatal("cites_input without input accepted")
 	}
 }
+
+const documentsSuite = `apiVersion: nexusrun.dev/v1
+kind: EvalSuite
+name: docs
+documents:
+  - docs/a.md
+cases:
+  - name: asks
+    prompt: What is the code?
+    expect:
+      contains: ["x"]
+`
+
+func TestSuiteDocuments(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "docs"), 0o755)
+	os.WriteFile(filepath.Join(dir, "docs", "a.md"), []byte("# A\nThe code is 42.\n"), 0o644)
+	p := filepath.Join(dir, "suite.yaml")
+	os.WriteFile(p, []byte(documentsSuite), 0o644)
+	s, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DocumentFiles(); len(got) != 1 || got[0].Path != "docs/a.md" || !strings.Contains(string(got[0].Data), "42") {
+		t.Fatalf("documents = %+v", got)
+	}
+	// Documents are part of what was tested: ResolveInputs reports them so
+	// the suite digest covers them. A second call does not read them again.
+	s2, _ := Parse([]byte(documentsSuite))
+	files, err := s2.ResolveInputs(dir)
+	if err != nil || len(files) != 1 || files[0].Path != "docs/a.md" {
+		t.Errorf("inputs = %+v, %v", files, err)
+	}
+	if again, _ := s2.ResolveInputs(dir); len(again) != 0 {
+		t.Errorf("documents read twice: %+v", again)
+	}
+	for _, bad := range []string{"../a.md", "/etc/passwd", "docs/../../a.md", `""`} {
+		if _, err := Parse([]byte(strings.Replace(documentsSuite, "docs/a.md", bad, 1))); err == nil {
+			t.Errorf("document path %q accepted", bad)
+		}
+	}
+	if _, err := Parse([]byte(strings.Replace(documentsSuite, "  - docs/a.md\n", "  - docs/a.md\n  - docs/a.md\n", 1))); err == nil {
+		t.Error("duplicate document accepted")
+	}
+}

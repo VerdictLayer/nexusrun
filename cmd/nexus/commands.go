@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -1147,6 +1148,18 @@ of trusting a published number.`,
 
 			mod := m.Models[0]
 
+			// A documents app answers through retrieval and citation checks,
+			// so its cases are scored on that whole path, not a bare prompt.
+			var generate func(context.Context, engine.Backend, engine.Request) (*engine.Result, error)
+			if slices.Contains(m.Capabilities, "documents") {
+				g, cleanupDocs, derr := documentsEvalGenerate(m, suite)
+				if derr != nil {
+					return derr
+				}
+				defer cleanupDocs()
+				generate = g
+			}
+
 			// The models to score the suite against. With no --model the
 			// unit's own is the only one; each extra is a what-if, recorded
 			// as an override so its score is never mistaken for the unit's.
@@ -1241,6 +1254,7 @@ of trusting a published number.`,
 					AllDevices:    allDevices,
 					Prefer:        prefer,
 					Backends:      backends,
+					Generate:      generate,
 					Progress:      logf,
 				})
 				if rerr != nil {

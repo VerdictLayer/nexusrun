@@ -16,6 +16,7 @@ package eval
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,6 +77,15 @@ type Suite struct {
 	Gate *Gate `yaml:"gate,omitempty"`
 
 	Cases []Case `yaml:"cases"`
+
+	// Documents names files, relative to the suite file, that a documents
+	// app is evaluated against. They are indexed into a throwaway collection
+	// and each case's prompt is asked as a question of it. They are part of
+	// what was tested, so they are digested with the suite like input files.
+	Documents []string `yaml:"documents,omitempty"`
+
+	documents         []InputFile
+	documentsResolved bool
 }
 
 // Gate is a suite's acceptance policy: at least MinPassed cases pass, and
@@ -191,8 +201,42 @@ func (s *Suite) ResolveInputs(dir string) ([]InputFile, error) {
 		c.input = &r
 		files = append(files, InputFile{Path: c.Input, Data: data})
 	}
+	if len(s.Documents) > 0 && !s.documentsResolved {
+		if root == nil {
+			r, err := os.OpenRoot(dir)
+			if err != nil {
+				return nil, err
+			}
+			defer r.Close()
+			root = r
+		}
+		for _, d := range s.Documents {
+			f, err := root.Open(filepath.FromSlash(d))
+			if err != nil {
+				return nil, fmt.Errorf("documents: %w", err)
+			}
+			data, err := io.ReadAll(io.LimitReader(f, maxSuiteDocumentBytes+1))
+			f.Close()
+			if err != nil {
+				return nil, fmt.Errorf("documents: %s: %w", d, err)
+			}
+			if len(data) > maxSuiteDocumentBytes {
+				return nil, fmt.Errorf("documents: %s is larger than %d bytes", d, maxSuiteDocumentBytes)
+			}
+			s.documents = append(s.documents, InputFile{Path: d, Data: data})
+		}
+		s.documentsResolved = true
+		files = append(files, s.documents...)
+	}
 	return files, nil
 }
+
+// maxSuiteDocumentBytes matches the largest document a collection accepts.
+const maxSuiteDocumentBytes = 50 << 20
+
+// DocumentFiles returns the suite's documents after ResolveInputs (or Load)
+// has read them.
+func (s *Suite) DocumentFiles() []InputFile { return s.documents }
 
 // Parse decodes and validates suite bytes.
 func Parse(data []byte) (*Suite, error) {
@@ -249,6 +293,17 @@ func (s *Suite) Validate() error {
 		errs = append(errs, fmt.Sprintf("temperature %.2f is outside 0–2", *s.Temperature))
 	}
 	seen := map[string]bool{}
+	seenDocs := map[string]bool{}
+	for _, d := range s.Documents {
+		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(d)))
+		if d == "" || filepath.IsAbs(d) || strings.HasPrefix(d, "/") || clean == ".." || strings.HasPrefix(clean, "../") || clean != d {
+			errs = append(errs, fmt.Sprintf("documents: %q must be a clean path relative to the suite file", d))
+		}
+		if seenDocs[d] {
+			errs = append(errs, fmt.Sprintf("documents: %q is listed twice", d))
+		}
+		seenDocs[d] = true
+	}
 	for i, c := range s.Cases {
 		label := fmt.Sprintf("cases[%d]", i)
 		if c.Name != "" {

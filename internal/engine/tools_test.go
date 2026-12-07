@@ -434,3 +434,25 @@ func TestSelectFromFallbackStillIntersectsHardware(t *testing.T) {
 		t.Errorf("err = %v, want it to name what the backend claimed", err)
 	}
 }
+
+func TestServerRequestCarriesJSONSchema(t *testing.T) {
+	schema := `{"type":"object","properties":{"b":{"type":"string"},"a":{"type":"integer"}}}`
+	_, body, err := serverRequest(Request{Prompt: "hi", Chat: true, JSONSchema: schema}, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _ := json.Marshal(body["response_format"])
+	// The schema goes out byte for byte: llama.cpp orders generated keys
+	// as the schema lists them, which a decoded map would sort.
+	if want := `{"json_schema":{"name":"reply","schema":` + schema + `},"type":"json_schema"}`; string(wire) != want {
+		t.Errorf("response_format = %s\nwant %s", wire, want)
+	}
+	_, body, _ = serverRequest(Request{Prompt: "hi", JSONSchema: schema}, 64)
+	if wire, _ := json.Marshal(body["json_schema"]); string(wire) != schema {
+		t.Errorf("completion json_schema = %s", wire)
+	}
+	_, body, _ = serverRequest(Request{Prompt: "hi", Chat: true}, 64)
+	if _, ok := body["response_format"]; ok {
+		t.Error("response_format sent without a schema")
+	}
+}

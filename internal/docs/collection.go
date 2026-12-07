@@ -61,6 +61,7 @@ type Meta struct {
 type DocRecord struct {
 	ID            string    `json:"id"`
 	Name          string    `json:"name"`
+	Title         string    `json:"title,omitempty"` // first line of text, for telling documents apart
 	Format        Format    `json:"format"`
 	Digest        string    `json:"digest"`
 	Bytes         int64     `json:"bytes"`
@@ -272,7 +273,7 @@ func (s *Store) Import(id string, docs []*Document) (*ImportResult, error) {
 				return errf(CodeLimitExceeded, "a collection holds at most %s of text; %s does not fit", humanBytes(s.Limits.ExtractedBytes), doc.Name)
 			}
 			rec := DocRecord{
-				ID: newID("doc"), Name: doc.Name, Format: doc.Format, Digest: doc.Digest,
+				ID: newID("doc"), Name: doc.Name, Title: docTitle(doc.Units), Format: doc.Format, Digest: doc.Digest,
 				Bytes: doc.Bytes, ParserVersion: doc.ParserVersion, Warnings: doc.Warnings,
 				Added: now, Units: doc.Units,
 			}
@@ -358,7 +359,15 @@ func rebuild(snap *Snapshot) {
 		doc := &Document{Digest: d.Digest, Units: d.Units}
 		for _, c := range ChunkDocument(doc, DefaultChunkOptions) {
 			snap.Chunks = append(snap.Chunks, StoredChunk{Doc: d.ID, Chunk: c})
-			texts = append(texts, c.Text)
+			// The document title and section heading are indexed with
+			// each chunk (not shown), so a PDF table page is known to
+			// belong to the "HX-200 ... Manual" even when the page never
+			// names the product.
+			header := d.Title
+			if c.Locator.Heading != "" {
+				header += " › " + c.Locator.Heading
+			}
+			texts = append(texts, header+"\n"+c.Text)
 		}
 	}
 	snap.Index = BuildIndex(texts)
@@ -520,4 +529,37 @@ func syncDir(dir string) error {
 	defer d.Close()
 	_ = d.Sync() // not supported everywhere; the rename is still atomic
 	return nil
+}
+
+// docTitle is a document's first line of text with Markdown heading marks
+// removed, so a model told "p. 3" can still tell which product or edition
+// the page belongs to. It is display text from the document, never trusted
+// as an identity.
+func docTitle(units []Unit) string {
+	for _, u := range units {
+		for i, raw := range u.Lines {
+			first := strings.TrimSpace(raw)
+			if first == "" {
+				continue
+			}
+			heading := strings.HasPrefix(first, "#")
+			title := strings.TrimSpace(strings.TrimLeft(first, "#"))
+			// A PDF breaks a long title across lines ("... Manual," /
+			// "revision 2026"). The next line continues it when it follows
+			// directly and the title ends mid-phrase, or it is a short
+			// fragment that is not a sentence. A Markdown heading is one
+			// line.
+			if !heading && i+1 < len(u.Lines) {
+				next := strings.TrimSpace(u.Lines[i+1])
+				words := len(strings.Fields(next))
+				midPhrase := strings.HasSuffix(title, ",") || strings.HasSuffix(title, "—") || strings.HasSuffix(title, "-") || strings.HasSuffix(title, ":")
+				fragment := words > 0 && words <= 3 && !strings.HasSuffix(next, ".") && !strings.HasPrefix(next, "#")
+				if next != "" && (midPhrase || fragment) {
+					title += " " + next
+				}
+			}
+			return truncRunes(title, 120)
+		}
+	}
+	return ""
 }

@@ -9,7 +9,7 @@ import (
 
 // IndexVersion changes whenever tokenization or the stored index layout
 // changes, so stored collections know to reindex.
-const IndexVersion = 1
+const IndexVersion = 2
 
 // Tokenize splits text into lowercase search terms. Words are runs of letters
 // and digits. Identifiers joined by - _ . / or : are also kept whole without
@@ -90,12 +90,35 @@ const (
 	bm25B  = 0.75
 )
 
+// indexTerms are the terms a text is indexed and searched under: Tokenize's
+// terms with plain words reduced to a crude stem, so "leaking" finds "leak"
+// and "replaced" finds "replace". Terms containing a digit (part numbers,
+// error codes, values) are never stemmed and stay exact.
+func indexTerms(s string) []string {
+	terms := Tokenize(s)
+	for i, t := range terms {
+		if !hasDigit(t) {
+			terms[i] = crudeStem(t)
+		}
+	}
+	return terms
+}
+
+func hasDigit(s string) bool {
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildIndex indexes texts; the position in texts is the chunk number.
 func BuildIndex(texts []string) *Index {
 	ix := &Index{Version: IndexVersion, Terms: map[string][]posting{}, Lens: make([]int32, len(texts))}
 	var total int64
 	for c, t := range texts {
-		terms := Tokenize(t)
+		terms := indexTerms(t)
 		ix.Lens[c] = int32(len(terms))
 		total += int64(len(terms))
 		tf := map[string]int32{}
@@ -129,18 +152,8 @@ func (ix *Index) Search(query string, k int) []Hit {
 	}
 	seen := map[string]bool{}
 	scores := map[int32]float64{}
-	terms := Tokenize(query)
-	content := 0
-	for _, term := range terms {
-		if !queryStopwords[term] {
-			content++
-		}
-	}
-	for _, term := range terms {
-		// Question words ("what does ... mean") match almost every chunk and
-		// only add noise. They are dropped from queries, never from the
-		// index, and only when the query has other terms to search for.
-		if seen[term] || (content > 0 && queryStopwords[term]) {
+	for _, term := range queryTerms(query, ix) {
+		if seen[term] {
 			continue
 		}
 		seen[term] = true
@@ -186,3 +199,82 @@ var queryStopwords = func() map[string]bool {
 	}
 	return m
 }()
+
+// Unmatched returns the query's content words (not stopwords) that occur in
+// no chunk in any simple inflection, in query order without repeats.
+// "requiring" counts as present when the documents say "required". This is
+// used only to decide that a word is absent, never to rank, so exact terms
+// stay exact in search.
+func (ix *Index) Unmatched(query string) []string {
+	var stems map[string]bool
+	var out []string
+	seen := map[string]bool{}
+	for _, term := range Tokenize(query) {
+		if seen[term] || queryStopwords[term] || len(ix.Terms[term]) > 0 || len(ix.Terms[crudeStem(term)]) > 0 {
+			continue
+		}
+		seen[term] = true
+		if stems == nil {
+			stems = make(map[string]bool, len(ix.Terms))
+			for t := range ix.Terms {
+				stems[crudeStem(t)] = true
+			}
+		}
+		if !stems[crudeStem(term)] {
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
+// crudeStem strips one common English ending so inflections of a word
+// compare equal. It is deliberately simple; it never affects ranking.
+func crudeStem(w string) string {
+	for _, suf := range []string{"ing", "ed", "es", "s", "e"} {
+		if base, ok := strings.CutSuffix(w, suf); ok && len(base) >= 3 {
+			return base
+		}
+	}
+	return w
+}
+
+// queryTerms turns a question into search terms. An identifier such as
+// "HX-200" tokenizes to its parts and its joined form; when the joined form
+// is in the index only it is searched, so one identifier counts once rather
+// than three times and does not drown out the words that say what is asked.
+func queryTerms(query string, ix *Index) []string {
+	raw := Tokenize(query)
+	skip := map[int]bool{}
+	for i, t := range raw {
+		// A joined form follows its parts; find the parts that make it up.
+		joined := ""
+		for j := i - 1; j >= 0 && len(joined) < len(t); j-- {
+			joined = raw[j] + joined
+			if joined == t && len(ix.Terms[t]) > 0 {
+				for k := j; k < i; k++ {
+					skip[k] = true
+				}
+				break
+			}
+		}
+	}
+	// Question words are dropped, unless nothing else is left to search.
+	content := false
+	for i, t := range raw {
+		if !skip[i] && !queryStopwords[t] {
+			content = true
+			break
+		}
+	}
+	var out []string
+	for i, t := range raw {
+		if skip[i] || (content && queryStopwords[t]) {
+			continue
+		}
+		if !hasDigit(t) {
+			t = crudeStem(t)
+		}
+		out = append(out, t)
+	}
+	return out
+}

@@ -217,3 +217,15 @@ func TestUnitCapabilityValidation(t *testing.T) {
 		t.Errorf("error = %v, want a rejected typo", err)
 	}
 }
+
+// documents lets the runtime read collections for a chat unit. It must not
+// reach a script, which would read files itself, or a tool.
+func TestDocumentsCapability(t *testing.T) {
+	if _, err := Parse([]byte(valid + "capabilities: [documents]\n")); err != nil {
+		t.Errorf("chat unit with documents: %v", err)
+	}
+	script := strings.Replace(valid, "type: chat", "type: script\n  script: run.sh", 1)
+	if _, err := Parse([]byte(script + "capabilities: [documents]\n")); err == nil || !strings.Contains(err.Error(), "only for chat units") {
+		t.Errorf("script unit with documents: %v", err)
+	}
+}

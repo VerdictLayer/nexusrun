@@ -218,17 +218,27 @@ func serverRequest(req Request, maxTok int) (path string, body map[string]any, e
 		if tools := toolsWire(req.Tools); tools != nil {
 			body["tools"] = tools
 		}
+		if req.JSONSchema != "" {
+			body["response_format"] = map[string]any{
+				"type":        "json_schema",
+				"json_schema": map[string]any{"name": "reply", "schema": json.RawMessage(req.JSONSchema)},
+			}
+		}
 		return "/v1/chat/completions", body, nil
 	}
 	prompt := req.Prompt
 	if req.System != "" {
 		prompt = req.System + "\n\n" + req.Prompt
 	}
-	return "/completion", map[string]any{
+	body = map[string]any{
 		"prompt":      prompt,
 		"n_predict":   maxTok,
 		"temperature": req.Temperature,
-	}, nil
+	}
+	if req.JSONSchema != "" {
+		body["json_schema"] = json.RawMessage(req.JSONSchema)
+	}
+	return "/completion", body, nil
 }
 
 // serverReply is the decoded response, from either endpoint.

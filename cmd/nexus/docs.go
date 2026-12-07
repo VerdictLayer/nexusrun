@@ -1,15 +1,22 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/verdictlayer/nexusrun/internal/docs"
+	"github.com/verdictlayer/nexusrun/internal/engine"
+	"github.com/verdictlayer/nexusrun/internal/eval"
+	"github.com/verdictlayer/nexusrun/internal/hardware"
+	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
+	"github.com/verdictlayer/nexusrun/internal/unit"
 )
 
 // docsChildCommand is the hidden subcommand this binary re-executes to read a
@@ -63,7 +70,7 @@ anywhere. A PDF without a text layer (a scan) is reported, not indexed.`,
   nexus docs search col_1234abcd5678ef90 "What is the lockout code?"`,
 	}
 	cmd.AddCommand(newDocsCreateCmd(), newDocsListCmd(), newDocsAddCmd(), newDocsFilesCmd(),
-		newDocsRemoveCmd(), newDocsSearchCmd(), newDocsReindexCmd(), newDocsDeleteCmd())
+		newDocsRemoveCmd(), newDocsSearchCmd(), newDocsAskCmd(), newDocsReindexCmd(), newDocsDeleteCmd())
 	return cmd
 }
 
@@ -443,4 +450,219 @@ list and shell history.`,
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON")
 	cmd.Flags().IntVar(&max, "max", 0, "most passages to show (default 8)")
 	return cmd
+}
+
+// unitGenerator loads a chat unit that declares the documents capability and
+// returns a Generator that runs its model, with the unit's context size and
+// guidance. The model is resolved from the local store by its pinned digest;
+// nothing is downloaded here that `nexus run` would not download.
+func unitGenerator(ctx context.Context, ref string) (docs.Generator, *manifest.Manifest, error) {
+	s, err := store.Open()
+	if err != nil {
+		return nil, nil, err
+	}
+	var m *manifest.Manifest
+	if info, statErr := os.Stat(ref); statErr == nil && info.IsDir() {
+		m, err = manifest.Load(ref)
+	} else {
+		m, _, err = unit.Resolve(ctx, s, ref)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if m.Entrypoint.Type != "chat" || !slices.Contains(m.Capabilities, "documents") {
+		return nil, nil, fmt.Errorf("%s is not a documents app: it must be a chat unit that declares the documents capability", m.Ref())
+	}
+	if len(m.Models) == 0 || m.Models[0].Auto() {
+		return nil, nil, fmt.Errorf("%s must name one model", m.Ref())
+	}
+	mod := m.Models[0]
+	resolved, err := s.Resolve(mod.Source, mod.SHA256, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, device, err := engine.Select(hardware.Detect(), m.Hardware.Prefer)
+	if err != nil {
+		return nil, nil, err
+	}
+	temp := 0.0
+	if mod.Temperature != nil {
+		temp = *mod.Temperature
+	}
+	gen := func(ctx context.Context, system, user string, maxTokens int, schema string) (string, error) {
+		res, err := b.Generate(ctx, engine.Request{
+			ModelPath: resolved.Path, ModelRef: mod.Source, System: system, Prompt: user,
+			MaxTokens: maxTokens, Temperature: temp, Context: mod.Context, Device: device, Chat: true,
+			JSONSchema: schema,
+		})
+		if err != nil {
+			return "", err
+		}
+		return res.Text, nil
+	}
+	return gen, m, nil
+}
+
+func newDocsAskCmd() *cobra.Command {
+	var jsonOut bool
+	var unitRef string
+	cmd := &cobra.Command{
+		Use:   "ask <collection> <question | -> --app <unit>",
+		Short: "Answer a question from a collection, citing the passages it used",
+		Long: `Ask finds the passages that match the question and has the app's model answer
+from them alone. Every quoted passage is checked word for word against the
+retrieved text, and citations are built from NexusRun's own records, never
+from what the model writes. If nothing matches, the answer says so without
+running the model. If the model's reply cannot be verified after one retry,
+the matching passages are shown instead of an answer.
+
+Give - as the question to read it from standard input.`,
+		Example: `  nexus docs ask col_1234abcd5678ef90 "What is the lockout code?" --app examples/hub/private-docs`,
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if unitRef == "" {
+				return fmt.Errorf("--app names the documents app whose model answers")
+			}
+			question := args[1]
+			if question == "-" {
+				b, err := docs.ReadBounded(os.Stdin, docs.MaxQuestionBytes, "question")
+				if err != nil {
+					return fmt.Errorf("questions are limited to %d bytes", docs.MaxQuestionBytes)
+				}
+				question = string(b)
+			}
+			ds, err := docsStore()
+			if err != nil {
+				return err
+			}
+			snap, err := ds.Snapshot(args[0])
+			if err != nil {
+				return err
+			}
+			gen, m, err := unitGenerator(cmd.Context(), unitRef)
+			if err != nil {
+				return err
+			}
+			ans, err := docs.Ask(cmd.Context(), snap, question, gen, docs.AskOptions{
+				ContextTokens: m.Models[0].Context,
+				Guidance:      m.Entrypoint.SystemPrompt,
+			})
+			if err != nil {
+				return err
+			}
+			if jsonOut {
+				return printJSON(ans)
+			}
+			printAnswer(ans)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&unitRef, "app", "", "documents app (directory or unit reference) whose model answers")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON")
+	return cmd
+}
+
+func printAnswer(ans *docs.Answer) {
+	switch ans.Status {
+	case docs.StatusInsufficient:
+		fmt.Println("The documents do not answer this.")
+	case docs.StatusConflicting:
+		fmt.Println("The documents disagree:")
+	case docs.StatusUnverified:
+		fmt.Println("No verified answer. The model's reply could not be checked against the documents:")
+		for _, p := range ans.Problems {
+			fmt.Printf("  - %s\n", p)
+		}
+		fmt.Println("\nPassages that match the question:")
+		for _, e := range ans.Evidence {
+			fmt.Printf("\n[%s] %s\n", e.ID, e.Cite)
+			for _, l := range strings.Split(e.Text, "\n") {
+				fmt.Printf("    %s\n", l)
+			}
+		}
+		return
+	}
+	for i, c := range ans.Claims {
+		fmt.Printf("%d. %s\n", i+1, c.Text)
+		for _, ct := range c.Citations {
+			fmt.Printf("   %s: \"%s\"\n", ct.Cite, ct.Quote)
+		}
+	}
+	for _, l := range ans.Limitations {
+		fmt.Printf("Note: %s\n", l)
+	}
+	if ans.Omitted > 0 {
+		fmt.Printf("Note: %d more matching passages did not fit the model's context.\n", ans.Omitted)
+	}
+}
+
+// documentsEvalGenerate prepares evaluation of a documents app: the suite's
+// documents are indexed into a throwaway collection, and each case's prompt
+// is asked of it through the same retrieval, prompt and citation checks as
+// `nexus docs ask`. The returned text is RenderAnswer's, which the suite's
+// assertions check.
+func documentsEvalGenerate(m *manifest.Manifest, suite *eval.Suite) (func(context.Context, engine.Backend, engine.Request) (*engine.Result, error), func(), error) {
+	files := suite.DocumentFiles()
+	if len(files) == 0 {
+		return nil, nil, fmt.Errorf("%s answers from documents, so its eval suite must list documents: to index", m.Ref())
+	}
+	tmp, err := os.MkdirTemp("", "nexus-docs-eval-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { os.RemoveAll(tmp) }
+	ds := docs.NewStore(tmp)
+	col, err := ds.Create("evaluation")
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	var parsed []*docs.Document
+	for _, f := range files {
+		d, err := docs.ParseBytes(f.Path, f.Data, docs.DefaultLimits)
+		if err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("documents: %w", err)
+		}
+		parsed = append(parsed, d)
+	}
+	if _, err := ds.Import(col.ID, parsed); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	snap, err := ds.Snapshot(col.ID)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	generate := func(ctx context.Context, b engine.Backend, req engine.Request) (*engine.Result, error) {
+		var last *engine.Result
+		var tokens int
+		gen := func(ctx context.Context, system, user string, maxTokens int, schema string) (string, error) {
+			r := req
+			r.System, r.Prompt, r.MaxTokens, r.Chat, r.Messages, r.Tools = system, user, maxTokens, true, nil, nil
+			r.JSONSchema = schema
+			res, err := b.Generate(ctx, r)
+			if err != nil {
+				return "", err
+			}
+			last = res
+			tokens += res.TokensOut
+			return res.Text, nil
+		}
+		ans, err := docs.Ask(ctx, snap, req.Prompt, gen, docs.AskOptions{
+			ContextTokens: req.Context,
+			Guidance:      m.Entrypoint.SystemPrompt,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := &engine.Result{Text: docs.RenderAnswer(ans), Backend: b.Name(), Device: req.Device}
+		if last != nil {
+			out.Backend, out.Device, out.EvalTPS = last.Backend, last.Device, last.EvalTPS
+		}
+		out.TokensOut = tokens
+		return out, nil
+	}
+	return generate, cleanup, nil
 }

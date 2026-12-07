@@ -289,3 +289,35 @@ func TestReindexKeepsContent(t *testing.T) {
 		t.Errorf("reindex changed content: %+v vs %+v", after.Chunks, before.Chunks)
 	}
 }
+
+func TestRelativeCutoffAndUnmatched(t *testing.T) {
+	s := newTestStore(t)
+	m, _ := s.Create("c")
+	var filler strings.Builder
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&filler, "Note %d: the office dress code applies on Fridays.\n\n", i)
+	}
+	s.Import(m.ID, []*Document{
+		mustDoc(t, "sop.md", "# Safety\nLockout code LOTO-9921 is required before service.\n| Pressure | 6 bar |"),
+		mustDoc(t, "notes.txt", filler.String()),
+	})
+	snap, _ := s.Snapshot(m.ID)
+	r, _ := snap.Search("What is the lockout code before service?", DefaultSearchOptions)
+	if len(r.Evidence) != 1 || r.Evidence[0].DocName != "sop.md" {
+		t.Errorf("weak matches should be cut: %d passages, first %s", len(r.Evidence), r.Evidence[0].Cite)
+	}
+	all, _ := snap.Search("What is the lockout code before service?", SearchOptions{Max: 8})
+	if len(all.Evidence) <= 1 {
+		t.Error("without the cutoff the weak matches are returned")
+	}
+	r, _ = snap.Search("What is the boiler pressure limit?", DefaultSearchOptions)
+	if fmt.Sprint(r.Unmatched) != "[boiler limit]" {
+		t.Errorf("unmatched = %v", r.Unmatched)
+	}
+	if r, _ := snap.Search("What does the lockout code LOTO-9921 requiring mean?", DefaultSearchOptions); fmt.Sprint(r.Unmatched) != "[mean]" {
+		t.Errorf("inflected forms: unmatched = %v", r.Unmatched)
+	}
+	if r, _ := snap.Search("lockout code LOTO-9921", DefaultSearchOptions); len(r.Unmatched) != 0 {
+		t.Errorf("unmatched = %v", r.Unmatched)
+	}
+}

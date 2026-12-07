@@ -258,7 +258,7 @@ var (
 const MaxSourceBytes = 16 << 20
 
 // Capabilities a release may declare, shown to the user before install.
-var knownCapabilities = map[string]bool{"network": true, "storage": true}
+var knownCapabilities = map[string]bool{"network": true, "storage": true, "documents": true}
 
 func (a App) validate() []string {
 	var errs []string
@@ -339,7 +339,7 @@ func (r Release) validate() []string {
 	}
 	for _, c := range r.Capabilities {
 		if !knownCapabilities[c] {
-			add("capability %q is not one of network, storage", c)
+			add("capability %q is not one of network, storage, documents", c)
 		}
 	}
 	for _, s := range r.Secrets {

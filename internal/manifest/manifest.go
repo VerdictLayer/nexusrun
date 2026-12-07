@@ -204,8 +204,11 @@ type ToolExec struct {
 // Tool exec types.
 const ToolExecScript = "script"
 
-// Recognised capability names, shared with the sandbox policy.
-var knownCapabilities = map[string]bool{"network": true, "storage": true}
+// Recognised capability names, shared with the sandbox policy. "documents"
+// is not a sandbox permission: it lets the runtime answer a chat unit's
+// questions from local document collections it owns, and grants a script or
+// tool nothing.
+var knownCapabilities = map[string]bool{"network": true, "storage": true, "documents": true}
 
 // toolNameRe is the name syntax every tool-calling backend accepts.
 var toolNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -412,6 +415,9 @@ func (m *Manifest) Validate() error {
 	for i, c := range m.Capabilities {
 		if !knownCapabilities[c] {
 			errs = append(errs, fmt.Sprintf("capabilities[%d]: unknown capability %q", i, c))
+		}
+		if c == "documents" && m.Entrypoint.Type != "chat" {
+			errs = append(errs, fmt.Sprintf("capabilities[%d]: documents is only for chat units; the runtime does the reading, not a script", i))
 		}
 	}
 	errs = append(errs, m.validateTools()...)
@@ -718,6 +724,10 @@ func (m *Manifest) validateTools() []string {
 		for _, c := range t.Capabilities {
 			if !knownCapabilities[c] {
 				errs = append(errs, fmt.Sprintf("%s: unknown capability %q", label, c))
+				continue
+			}
+			if c == "documents" {
+				errs = append(errs, fmt.Sprintf("%s: a tool cannot hold the documents capability; document access stays inside the runtime", label))
 				continue
 			}
 			if !declared[c] {

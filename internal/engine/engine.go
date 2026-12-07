@@ -61,6 +61,11 @@ type Request struct {
 	// them and generating as if the unit had declared nothing.
 	Tools []ToolDef
 
+	// JSONSchema, when set, is a JSON Schema the reply must follow. Backends
+	// that can constrain decoding (llama-server, Ollama) do; the rest ignore
+	// it, so a caller must still validate the reply it gets.
+	JSONSchema string
+
 	// Stream, when non-nil, receives tokens as they are produced.
 	Stream func(chunk string)
 }
@@ -628,6 +633,9 @@ func (o *Ollama) Generate(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	start := time.Now()
+	if req.JSONSchema != "" {
+		body["format"] = json.RawMessage(req.JSONSchema)
+	}
 	raw, err := postJSON(ctx, url, body)
 	if err != nil {
 		return nil, err
