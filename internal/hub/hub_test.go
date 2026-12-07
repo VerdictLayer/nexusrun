@@ -134,6 +134,7 @@ func TestValidateRejectsBadCatalogs(t *testing.T) {
 		"schema v1":       func(c *Catalog) { c.SchemaVersion = 1 },
 		"unknown cap":     func(c *Catalog) { c.Apps[0].Releases[0].Capabilities = []string{"root"} },
 		"missing secrets": func(c *Catalog) { c.Apps[0].Releases[0].Secrets = nil },
+		"documents in v3": func(c *Catalog) { c.SchemaVersion = 3; c.Apps[0].Releases[0].Capabilities = []string{"documents"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -145,6 +146,13 @@ func TestValidateRejectsBadCatalogs(t *testing.T) {
 				t.Fatal("accepted")
 			}
 		})
+	}
+	docs := c
+	docs.Apps = append([]App(nil), c.Apps...)
+	docs.Apps[0].Releases = append([]Release(nil), c.Apps[0].Releases...)
+	docs.Apps[0].Releases[0].Capabilities = []string{"documents"}
+	if err := docs.Validate(); err != nil {
+		t.Fatalf("documents app in schema %d: %v", SchemaVersion, err)
 	}
 	if _, err := Parse([]byte(`{"schemaVersion":2,"sequence":1,"apps":[],"extra":1}`)); err == nil {
 		t.Fatal("unknown field accepted")
@@ -524,11 +532,12 @@ func TestInstallNeedsTheModel(t *testing.T) {
 
 func TestCheckSourceRefusesWhatHubAppsMayNotDo(t *testing.T) {
 	cases := map[string]string{
-		"other model": strings.Replace(unitYAML("0.1.0", ""), "ollama:test:1b", "ollama:other:1b", 1),
-		"no pin":      strings.Replace(unitYAML("0.1.0", ""), "    sha256: "+strings.TrimPrefix(modelDigest, "sha256:")+"\n", "", 1),
-		"weights":     strings.Replace(unitYAML("0.1.0", ""), "ollama:test:1b", "./model.gguf", 1),
-		"script":      strings.Replace(unitYAML("0.1.0", ""), "type: chat", "type: script\n  command: [./run.sh]", 1),
-		"secrets":     unitYAML("0.1.0", "secrets:\n  - name: API_KEY\n"),
+		"other model":         strings.Replace(unitYAML("0.1.0", ""), "ollama:test:1b", "ollama:other:1b", 1),
+		"no pin":              strings.Replace(unitYAML("0.1.0", ""), "    sha256: "+strings.TrimPrefix(modelDigest, "sha256:")+"\n", "", 1),
+		"weights":             strings.Replace(unitYAML("0.1.0", ""), "ollama:test:1b", "./model.gguf", 1),
+		"script":              strings.Replace(unitYAML("0.1.0", ""), "type: chat", "type: script\n  command: [./run.sh]", 1),
+		"secrets":             unitYAML("0.1.0", "secrets:\n  - name: API_KEY\n"),
+		"unlisted capability": unitYAML("0.1.0", "capabilities: [documents]\n"),
 	}
 	for name, yaml := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -547,4 +556,33 @@ func TestCheckSourceRefusesWhatHubAppsMayNotDo(t *testing.T) {
 	if err := CheckSource(dir, &app.Releases[0]); err != nil {
 		t.Fatalf("good source: %v", err)
 	}
+	// A capability the catalog lists, and the source declares, is fine;
+	// the catalog listing one the source lacks is a mismatch too.
+	dir = t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nexus.yaml"), []byte(unitYAML("0.1.0", "capabilities: [documents]\n")), 0o644)
+	app.Releases[0].Capabilities = []string{"documents"}
+	if err := CheckSource(dir, &app.Releases[0]); err == nil || !strings.Contains(err.Error(), "collection input") {
+		t.Fatalf("documents app without a collection form: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "app-ui.yaml"), []byte(docsAppUI), 0o644)
+	if err := CheckSource(dir, &app.Releases[0]); err != nil {
+		t.Fatalf("listed capability: %v", err)
+	}
+	dir = t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nexus.yaml"), []byte(unitYAML("0.1.0", "")), 0o644)
+	if err := CheckSource(dir, &app.Releases[0]); err == nil || !strings.Contains(err.Error(), "capabilities") {
+		t.Fatalf("catalog lists more: %v", err)
+	}
 }
+
+const docsAppUI = `schemaVersion: 1
+kind: application-ui
+layout: form
+title: Docs
+inputs:
+  - {id: collection, type: collection, label: Documents, bind: collection}
+  - {id: question, type: textarea, label: Question, bind: prompt, required: true}
+submit: {label: Ask, action: run}
+outputs:
+  - {id: answer, type: answer, label: Answer}
+`

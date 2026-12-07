@@ -42,7 +42,7 @@ func newHubEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := filepath.Join(t.TempDir(), "catalog.v3.json")
+	cat := filepath.Join(t.TempDir(), "catalog.v4.json")
 	os.WriteFile(cat, b, 0o644)
 	os.WriteFile(cat+".sig", sig, 0o644)
 	ctx, cancel := context.WithCancel(context.Background())

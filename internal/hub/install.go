@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -581,8 +582,25 @@ func CheckSource(dir string, r *Release) error {
 	if len(m.Secrets) > 0 {
 		problems = append(problems, "Hub apps need no secrets; the source declares some")
 	}
-	if _, err := appui.Load(dir); err != nil {
+	// The catalog's capabilities are what the user agrees to before
+	// install, so the source may not ask for more, or anything else.
+	want := slices.Sorted(slices.Values(r.Capabilities))
+	got := slices.Sorted(slices.Values(m.Capabilities))
+	if !slices.Equal(want, got) {
+		problems = append(problems, fmt.Sprintf("source declares capabilities [%s], the catalog lists [%s]", strings.Join(got, ", "), strings.Join(want, ", ")))
+	}
+	ui, err := appui.Load(dir)
+	if err != nil {
 		problems = append(problems, err.Error())
+	}
+	// A documents app is used by choosing a collection; any other app
+	// cannot offer one.
+	docsApp := slices.Contains(m.Capabilities, "documents")
+	switch hasCollection := err == nil && ui != nil && ui.CollectionInput() != nil; {
+	case docsApp && !hasCollection:
+		problems = append(problems, "an app with the documents capability needs an app-ui.yaml with a collection input")
+	case !docsApp && hasCollection:
+		problems = append(problems, "app-ui.yaml offers a collection, but the app does not declare the documents capability")
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("app source does not match the signed catalog: %s", strings.Join(problems, "; "))

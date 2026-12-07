@@ -116,12 +116,12 @@ To install on a computer without internet access, copy the app's source
 archive to it, with the model already in its NexusRun store (or Ollama). In
 Studio, use **My Apps → Install from a file…**; it needs a catalog this
 computer has verified before, and accepts only an archive whose digest that
-catalog lists. On the command line, also copy `catalog.v3.json` and
-`catalog.v3.json.sig` from [nexusrun.dev/hub](https://nexusrun.dev/hub) and
+catalog lists. On the command line, also copy `catalog.v4.json` and
+`catalog.v4.json.sig` from [nexusrun.dev/hub](https://nexusrun.dev/hub) and
 run:
 
 ```sh
-nexus hub install nexusrun/log-inspector --from ./log-inspector.tar.gz --catalog ./catalog.v3.json
+nexus hub install nexusrun/log-inspector --from ./log-inspector.tar.gz --catalog ./catalog.v4.json
 ```
 
 A revoked release does not run. A computer learns that a release was

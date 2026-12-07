@@ -13,8 +13,8 @@ by pull request and reviewed like code.
 
 ## What the client trusts
 
-`nexus hub` and Studio read one JSON document, `catalog.v3.json`, and its
-detached signature, `catalog.v3.json.sig`. It accepts the catalog only when:
+`nexus hub` and Studio read one JSON document, `catalog.v4.json`, and its
+detached signature, `catalog.v4.json.sig`. It accepts the catalog only when:
 
 - the signature is a valid Ed25519 signature by a key compiled into the
   binary (`officialKeys` in `internal/hub/sign.go`);
@@ -36,9 +36,11 @@ activates the release only when the gate passes; otherwise the previous
 version stays active.
 
 Older clients keep reading frozen catalogs, which stay on the site
-unchanged: `catalog.v1.json` (schema 1) for NexusRun v0.2.0 and
-`catalog.v2.json` (schema 2) for v0.2.1. Each rejects unknown fields, so it
-cannot read a newer schema. New releases go only into `catalog.v3.json`.
+unchanged: `catalog.v1.json` (schema 1) for NexusRun v0.2.0,
+`catalog.v2.json` (schema 2) for v0.2.1 and `catalog.v3.json` (schema 3)
+for v0.3.0. Each rejects unknown fields and capabilities, so it cannot read
+a newer schema. New releases go only into `catalog.v4.json`; schema 4 adds
+apps that answer from documents (the `documents` capability).
 
 ## Release statuses
 
@@ -90,15 +92,15 @@ enforces this.
 
    ```sh
    go run ./scripts/hub-catalog validate hub/apps
-   go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v3.json \
-     -previous live/catalog.v3.json
-   go run ./scripts/hub-catalog sign -key-env HUB_SIGNING_KEY dist/hub/catalog.v3.json
+   go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v4.json \
+     -previous live/catalog.v4.json
+   go run ./scripts/hub-catalog sign -key-env HUB_SIGNING_KEY dist/hub/catalog.v4.json
    ```
 
-   For the first schema 3 catalog, pass `-previous live/catalog.v2.json`,
+   For the first schema 4 catalog, pass `-previous live/catalog.v3.json`,
    so it keeps every published release and continues the sequence.
 
-4. Copy `catalog.v3.json` and `catalog.v3.json.sig` into the website repo's
+4. Copy `catalog.v4.json` and `catalog.v4.json.sig` into the website repo's
    `hub/` folder and run `python3 _build/build.py` there. It generates
    `/hub`, a page per app and a page per release from the same file, and
    adds the Hub links to the navigation, home and downloads pages. With no

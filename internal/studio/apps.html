@@ -28,6 +28,14 @@
   .toolbar input[type=search]:focus { border-color: var(--accent); }
   .toolbar select { width: auto; background: var(--surface); }
   .note { font-size: 13px; color: var(--muted); }
+  .claims { padding-left: 22px; margin: 6px 0 12px; }
+  .claims > li { margin: 0 0 12px; }
+  .quote { margin: 6px 0 0; padding: 2px 0 2px 12px; border-left: 3px solid var(--line); }
+  .quote .note { margin-top: 2px; }
+  .collection { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .collection select { flex: 1; min-width: 220px; width: auto; }
+  .collection input[type=text] { flex: 1; min-width: 180px; width: auto; }
+  .filelog { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
   .note.bad { color: var(--bad); } .note.warn { color: var(--warn); } .note.ok { color: var(--ok); }
   .status-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   dl.kv { display: grid; grid-template-columns: 170px 1fr; gap: 8px 16px; margin: 0; }
@@ -290,6 +298,7 @@ function reviewPlan(plan) {
     h("h2", { style: { marginTop: "18px" } }, "What will be downloaded"), steps,
     h("p", { class: "note", style: { marginTop: "8px" } }, "Total download: " + human(plan.downloadBytes) + " · free space: " + human(plan.diskFreeBytes) + " · stored in " + plan.storage),
     h("h2", { style: { marginTop: "18px" } }, "Privacy"), h("p", {}, plan.privacy),
+    plan.access?.length ? [h("h2", { style: { marginTop: "18px" } }, "Access"), plan.access.map((x) => h("p", {}, x))] : null,
     h("h2", { style: { marginTop: "18px" } }, "Testing"), h("p", {}, gate),
     plan.warnings.map((w) => h("p", { class: "note warn" }, w)),
     plan.blockers.map((b) => errorBox(b)),
@@ -476,6 +485,7 @@ async function openApp(id) {
       case "number": el = h("input", { type: "number", id: fid, min: inp.min, max: inp.max, value: inp.default || "" }); break;
       case "checkbox": el = h("input", { type: "checkbox", id: fid, checked: inp.default === "true" }); break;
       case "select": el = h("select", { id: fid }, inp.options.map((o) => h("option", { value: o.value, selected: o.value === inp.default }, o.label))); break;
+      case "collection": el = collectionPicker(id, inp, fid, out); break;
       case "file": {
         const picker = h("input", { type: "file", id: fid, accept: (inp.accept || []).join(","), class: "sr" });
         const name = h("span", { class: "note" }, "No file chosen");
@@ -495,7 +505,7 @@ async function openApp(id) {
         break;
       }
     }
-    f.el = el;
+    f.el = inp.type === "collection" ? el.select : el;
     fields[inp.id] = f;
     if (inp.type === "checkbox") form.append(h("label", { class: "check", style: { marginTop: "14px" } }, el, inp.label));
     else form.append(h("label", { class: "field", for: fid }, inp.label + (inp.required ? " (required)" : "")), el);
@@ -540,7 +550,124 @@ async function openApp(id) {
     } finally { clearInterval(timer); submit.disabled = !a.ready; stop.hidden = true; A.controller = null; }
   });
 }
+// collectionPicker is a documents app's collection input: choose a
+// collection, start one, add files to it, or use the app's sample documents.
+// Files are read here and sent with their name; only their extracted text is
+// kept, by the nexus command.
+function collectionPicker(appId, inp, fid, out) {
+  const select = h("select", { id: fid }, h("option", { value: "" }, "Loading collections…"));
+  const log = h("ul", { class: "filelog plain" });
+  const status = h("div", { class: "note", role: "status" });
+  const say = (msg) => { status.textContent = msg; };
+  async function refresh(pick) {
+    try {
+      const r = await api("GET", "/api/docs/collections");
+      const cols = r.collections || [];
+      select.replaceChildren(h("option", { value: "" }, cols.length ? "Choose a collection" : "No collections yet: start one below"),
+        ...cols.map((c) => h("option", { value: c.id }, c.name + " · " + c.documents + (c.documents === 1 ? " document" : " documents"))));
+      if (pick) select.value = pick;
+      else if (cols.length === 1) select.value = cols[0].id;
+    } catch (err) { say(err.message); }
+  }
+  const nameBox = h("input", { type: "text", placeholder: "Name, e.g. Equipment manuals", maxlength: 80, "aria-label": "New collection name" });
+  const createRow = h("div", { class: "collection", hidden: true, style: { marginTop: "8px" } }, nameBox,
+    h("button", { class: "btn", type: "button", onclick: async () => {
+      const name = nameBox.value.trim();
+      if (!name) { say("Type a name for the collection."); return; }
+      try { const c = await api("POST", "/api/docs/collections", { name }); createRow.hidden = true; nameBox.value = ""; await refresh(c.id); say("Created " + c.name + ". Add files to it."); }
+      catch (err) { say(err.message); }
+    } }, "Create"));
+  const picker = h("input", { type: "file", id: fid + "-files", multiple: true, accept: ".pdf,.md,.markdown,.txt", class: "sr" });
+  picker.addEventListener("change", async () => {
+    const files = [...picker.files];
+    picker.value = "";
+    if (!files.length) return;
+    const col = select.value;
+    if (!col) { say("Choose or create a collection first."); return; }
+    log.replaceChildren();
+    let added = 0;
+    for (const [i, file] of files.entries()) {
+      say("Adding " + file.name + " (" + (i + 1) + " of " + files.length + ")…");
+      const line = h("li", {}, file.name + ": ");
+      log.append(line);
+      if (file.size > 50 * 1024 * 1024) { line.append("larger than 50 MB, skipped"); continue; }
+      try {
+        const r = await api("POST", "/api/docs/files", { collection: col, fileName: file.name, data: await base64Of(file) });
+        if (r.status === "added") { added++; line.append("added" + (r.pages ? " (" + r.pages + " pages)" : r.lines ? " (" + r.lines + " lines)" : "")); }
+        else if (r.status === "duplicate") line.append("already in this collection");
+        else line.append(h("span", { class: "bad" }, r.error || "could not be read"));
+        for (const w of r.warnings || []) line.append(h("div", { class: "note" }, w));
+      } catch (err) { line.append(h("span", { class: "bad" }, err.message)); }
+    }
+    say(added + " of " + files.length + " added.");
+    await refresh(col);
+  });
+  const sample = inp.sampleDocuments ? h("button", { class: "btn quiet", type: "button", onclick: async () => {
+    say("Adding the sample documents…");
+    try { const c = await api("POST", "/api/hub/app/sample-documents", { app: appId }); await refresh(c.id); say("Using " + c.name + "."); }
+    catch (err) { say(err.message); }
+  } }, "Use sample documents") : null;
+  refresh();
+  const box = h("div", {},
+    h("div", { class: "collection" }, select,
+      picker, h("label", { class: "btn", for: fid + "-files", tabindex: "0", onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); picker.click(); } } }, "Add files…"),
+      h("button", { class: "btn quiet", type: "button", onclick: () => { createRow.hidden = !createRow.hidden; if (!createRow.hidden) nameBox.focus(); } }, "New collection"),
+      sample),
+    createRow, status, log,
+    h("div", { class: "help" }, "PDF, Markdown and text files. Scanned PDFs without a text layer cannot be read. Only the text is kept, in NexusRun's folder on this computer."));
+  box.select = select;
+  return box;
+}
+async function base64Of(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+// showCitedAnswer shows a documents app's answer: each claim with the exact
+// passages it quotes and where they are. Nothing the model wrote is shown as
+// a quote unless NexusRun found it word for word in the document.
+function showCitedAnswer(out, res) {
+  const a = res.answer || {};
+  const lines = [];
+  const head = {
+    insufficient_evidence: "The documents do not answer this.",
+    conflicting_sources: "The documents disagree:",
+    unverified: "No verified answer: the model's reply could not be checked against the documents. The passages that match the question are shown instead.",
+  }[a.status];
+  const parts = [];
+  if (head) { parts.push(h("p", { class: a.status === "unverified" ? "note warn" : "" }, head)); lines.push(head); }
+  if (a.claims?.length) {
+    parts.push(h("ol", { class: "claims" }, a.claims.map((c, i) => {
+      lines.push((i + 1) + ". " + c.text);
+      return h("li", {}, h("div", {}, c.text), (c.citations || []).map((ct) => {
+        lines.push("   " + ct.cite + ': "' + ct.quote + '"');
+        return h("blockquote", { class: "quote" }, "“" + ct.quote + "”", h("div", { class: "note" }, ct.cite));
+      }));
+    })));
+  }
+  for (const l of a.limitations || []) { parts.push(h("p", { class: "note" }, l)); lines.push("Note: " + l); }
+  const ev = a.evidence || [];
+  if (ev.length) {
+    const list = ev.map((e) => h("div", { style: { marginTop: "10px" } }, h("div", { class: "note" }, e.id + " · " + e.cite), h("div", { class: "answer" }, e.text)));
+    parts.push(a.status === "unverified" ? h("div", {}, ...list) : h("details", {}, h("summary", {}, "Passages searched (" + ev.length + ")"), ...list));
+    if (a.status === "unverified") for (const e of ev) lines.push("", e.cite, e.text);
+  }
+  const text = lines.join("\n");
+  const saved = h("span", { class: "note" });
+  const save = h("button", { class: "btn", type: "button", onclick: async () => {
+    try { const r = await api("POST", "/api/hub/app/save", { app: A.app.app.id, text: "Q: " + (a.question || "") + "\n\n" + text }); saved.textContent = "Saved to " + r.path; }
+    catch (e) { saved.textContent = e.message; }
+  } }, "Save answer");
+  const details = h("details", {}, h("summary", {}, "How this ran"), h("dl", { class: "kv", style: { marginTop: "8px" } },
+    h("dt", {}, "App version"), h("dd", {}, res.version),
+    h("dt", {}, "Model"), h("dd", {}, modelLabel(res.model)),
+    h("dt", {}, "Model calls"), h("dd", {}, String(a.modelCalls ?? "?")),
+    h("dt", {}, "Time"), h("dd", {}, secs(res.tookMs))));
+  out.replaceChildren(...parts, h("div", { class: "actions", style: { marginTop: "12px" } }, copyBtn(text), save, saved), details);
+}
 function showAnswer(out, res, type) {
+  if (type === "answer") { showCitedAnswer(out, res); return; }
   const text = String(res.text || "").trim();
   const body = type === "markdown" ? renderMarkdown(text) : h("div", { class: "answer" }, text);
   const lc = res.line_check;

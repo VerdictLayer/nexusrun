@@ -62,6 +62,9 @@ const (
 	TypeCheckbox = "checkbox"
 	TypeNumber   = "number"
 	TypeFile     = "file"
+	// TypeCollection picks one of the person's document collections, for
+	// an app that declares the documents capability.
+	TypeCollection = "collection"
 )
 
 // Bindings: where an input's value goes.
@@ -70,12 +73,17 @@ const (
 	BindInput = "input"
 	// BindPrompt makes the value part of the prompt.
 	BindPrompt = "prompt"
+	// BindCollection names the collection a documents app answers from.
+	BindCollection = "collection"
 )
 
 // Output types.
 const (
 	OutText     = "text"
 	OutMarkdown = "markdown"
+	// OutAnswer is a cited answer from documents: claims, each with the
+	// passages it quotes, shown with their sources.
+	OutAnswer = "answer"
 )
 
 // Descriptor is a parsed, validated app-ui.yaml.
@@ -109,6 +117,9 @@ type Input struct {
 	Min         *float64 `yaml:"min,omitempty" json:"min,omitempty"`
 	Max         *float64 `yaml:"max,omitempty" json:"max,omitempty"`
 	Default     string   `yaml:"default,omitempty" json:"default,omitempty"`
+	// SampleDocuments, on a collection input, is a folder inside the app
+	// of documents to try the app with before using one's own.
+	SampleDocuments string `yaml:"sampleDocuments,omitempty" json:"sampleDocuments,omitempty"`
 }
 
 // Option is one choice of a select.
@@ -247,7 +258,7 @@ func (d *Descriptor) Validate() error {
 		add("1-%d inputs are required", maxInputs)
 	}
 	ids := map[string]*Input{}
-	var attached []string
+	var attached, collections []string
 	for i := range d.Inputs {
 		in := &d.Inputs[i]
 		label := fmt.Sprintf("inputs[%d]", i)
@@ -273,8 +284,19 @@ func (d *Descriptor) Validate() error {
 			if in.Type == TypeFile {
 				add("%s: a file is always the attached input (bind: input)", label)
 			}
+			if in.Type == TypeCollection {
+				add("%s: a collection is bound to the collection (bind: collection)", label)
+			}
+		case BindCollection:
+			collections = append(collections, in.ID)
+			if in.Type != TypeCollection {
+				add("%s: only a collection input can be bound to the collection", label)
+			}
 		default:
-			add("%s: bind must be %q or %q", label, BindInput, BindPrompt)
+			add("%s: bind must be %q, %q or %q", label, BindInput, BindPrompt, BindCollection)
+		}
+		if in.SampleDocuments != "" && (in.Type != TypeCollection || !cleanRel(in.SampleDocuments)) {
+			add("%s: sampleDocuments is a clean folder path inside the app, on a collection input", label)
 		}
 		switch in.Type {
 		case TypeText, TypeTextarea, TypeFile:
@@ -328,9 +350,9 @@ func (d *Descriptor) Validate() error {
 			add("%s: min and max apply to number inputs", label)
 		}
 		switch in.Type {
-		case TypeText, TypeTextarea, TypeSelect, TypeCheckbox, TypeNumber, TypeFile:
+		case TypeText, TypeTextarea, TypeSelect, TypeCheckbox, TypeNumber, TypeFile, TypeCollection:
 		default:
-			add("%s: type %q is not one of text, textarea, select, checkbox, number, file", label, in.Type)
+			add("%s: type %q is not one of text, textarea, select, checkbox, number, file, collection", label, in.Type)
 		}
 		if in.Type == TypeCheckbox && in.Default != "" && in.Default != "true" && in.Default != "false" {
 			add("%s: a checkbox default is true or false", label)
@@ -338,6 +360,19 @@ func (d *Descriptor) Validate() error {
 		if !plain(in.Default, 200) {
 			add("%s: default must be plain text", label)
 		}
+	}
+	// A documents app answers one question from one collection: it takes
+	// no attachment, and its answer is shown with its citations.
+	answers := len(d.Outputs) == 1 && d.Outputs[0].Type == OutAnswer
+	switch {
+	case len(collections) > 1:
+		add("only one input can be a collection")
+	case len(collections) == 1 && len(attached) > 0:
+		add("an app that answers from a collection takes no attached input")
+	case len(collections) == 1 && !answers:
+		add("an app that answers from a collection shows an answer output (type: answer)")
+	case len(collections) == 0 && answers:
+		add("an answer output needs a collection input")
 	}
 	if len(attached) > 1 {
 		if d.Validation == nil || !sameSet(d.Validation.OneOfRequired, attached) {
@@ -369,8 +404,8 @@ func (d *Descriptor) Validate() error {
 		if !idRE.MatchString(o.ID) || o.Label == "" || !plain(o.Label, 80) {
 			add("outputs need an id and a plain label")
 		}
-		if o.Type != OutText && o.Type != OutMarkdown {
-			add("output type %q is not one of text, markdown", o.Type)
+		if o.Type != OutText && o.Type != OutMarkdown && o.Type != OutAnswer {
+			add("output type %q is not one of text, markdown, answer", o.Type)
 		}
 	}
 	if len(d.Samples) > maxSamples {
@@ -384,8 +419,7 @@ func (d *Descriptor) Validate() error {
 		if in == nil || (in.Type != TypeTextarea && in.Type != TypeFile) {
 			add("samples[%d]: input must name a textarea or file input", i)
 		}
-		clean := path.Clean(s.File)
-		if s.File == "" || clean != s.File || path.IsAbs(s.File) || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(s.File, "\\") {
+		if !cleanRel(s.File) {
 			add("samples[%d]: file must be a clean path inside the app", i)
 		}
 	}
@@ -396,6 +430,12 @@ func (d *Descriptor) Validate() error {
 		return fmt.Errorf("invalid %s:\n  - %s", FileName, strings.Join(errs, "\n  - "))
 	}
 	return nil
+}
+
+// cleanRel reports whether p is a clean relative path inside the app.
+func cleanRel(p string) bool {
+	clean := path.Clean(p)
+	return p != "" && clean == p && !path.IsAbs(p) && clean != "." && clean != ".." && !strings.HasPrefix(clean, "../") && !strings.Contains(p, "\\")
 }
 
 func sameSet(a, b []string) bool {
@@ -449,6 +489,56 @@ func (d *Descriptor) ReadSample(dir, label string) (string, error) {
 	return "", fmt.Errorf("no sample %q", label)
 }
 
+// Sample documents are what a person can try a documents app with: plain
+// files directly inside the folder, of the kinds documents apps read.
+const (
+	maxSampleDocuments     = 20
+	maxSampleDocumentBytes = 16 << 20
+)
+
+var sampleDocumentExt = map[string]bool{".pdf": true, ".md": true, ".markdown": true, ".txt": true}
+
+// SampleDocumentFiles returns the app-relative paths of the collection
+// input's sample documents. Links, folders and other kinds of file are
+// skipped, never followed.
+func (d *Descriptor) SampleDocumentFiles(dir string) ([]string, error) {
+	c := d.CollectionInput()
+	if c == nil || c.SampleDocuments == "" {
+		return nil, errors.New("this app has no sample documents")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.FromSlash(c.SampleDocuments))
+	if err != nil {
+		return nil, fmt.Errorf("sample documents: %w", err)
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("sample documents: %w", err)
+	}
+	var out []string
+	for _, e := range entries {
+		rel := path.Join(c.SampleDocuments, e.Name())
+		info, err := root.Lstat(filepath.FromSlash(rel))
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSampleDocumentBytes || !sampleDocumentExt[strings.ToLower(path.Ext(e.Name()))] {
+			continue
+		}
+		out = append(out, rel)
+		if len(out) == maxSampleDocuments {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the app's sample documents folder has no documents")
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // Value is what the page submits for one input. Files are read by the page
 // from a file the person picked and sent as text with their name; the page
 // never names a path on this computer.
@@ -464,6 +554,21 @@ type Bound struct {
 	Input     []byte // the attached input, nil when none
 	InputName string // a plain file name for the attachment header
 	MaxBytes  int    // the most of Input to send
+	// Collection is the collection a documents app answers from; the
+	// prompt is then the question.
+	Collection string
+}
+
+var collectionIDRE = regexp.MustCompile(`^col_[0-9a-f]{16}$`)
+
+// CollectionInput returns the descriptor's collection input, if any.
+func (d *Descriptor) CollectionInput() *Input {
+	for i := range d.Inputs {
+		if d.Inputs[i].Type == TypeCollection {
+			return &d.Inputs[i]
+		}
+	}
+	return nil
 }
 
 var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -499,6 +604,18 @@ func (d *Descriptor) Bind(values map[string]Value) (*Bound, error) {
 			promptInputs++
 		}
 	}
+	if c := d.CollectionInput(); c != nil {
+		// The collection is always required: there is nothing to answer
+		// from without one.
+		v := strings.TrimSpace(values[c.ID].Text)
+		if v == "" {
+			return nil, fmt.Errorf("%s: choose a collection", c.Label)
+		}
+		if !collectionIDRE.MatchString(v) {
+			return nil, fmt.Errorf("%s: %q is not a collection ID", c.Label, v)
+		}
+		b.Collection = v
+	}
 	for _, in := range d.Inputs {
 		v := values[in.ID]
 		if !utf8.ValidString(v.Text) {
@@ -507,7 +624,7 @@ func (d *Descriptor) Bind(values map[string]Value) (*Bound, error) {
 		if in.Required && !filled(in) {
 			return nil, fmt.Errorf("%s is required", in.Label)
 		}
-		if !filled(in) && in.Type != TypeCheckbox {
+		if in.Type == TypeCollection || (!filled(in) && in.Type != TypeCheckbox) {
 			continue
 		}
 		var text string
@@ -595,6 +712,9 @@ func (d *Descriptor) Bind(values map[string]Value) (*Bound, error) {
 		}
 	}
 	b.Prompt = strings.Join(promptParts, "\n")
+	if b.Collection != "" && strings.TrimSpace(b.Prompt) == "" {
+		return nil, errors.New("type a question first")
+	}
 	if strings.TrimSpace(b.Prompt) == "" && b.Input == nil {
 		return nil, errors.New("there is nothing to send; fill in the form first")
 	}

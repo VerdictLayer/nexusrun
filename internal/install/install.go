@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/verdictlayer/nexusrun/internal/docs"
 	"github.com/verdictlayer/nexusrun/internal/engine"
 	"github.com/verdictlayer/nexusrun/internal/eval"
 	"github.com/verdictlayer/nexusrun/internal/hardware"
@@ -503,12 +505,12 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 		return nil, fmt.Errorf("acceptance tests require a model")
 	}
 	mod := l.m.Models[0]
-	source, sha, id, context := mod.Source, mod.SHA256, mod.ID, mod.Context
+	source, sha, id, ctxLen := mod.Source, mod.SHA256, mod.ID, mod.Context
 	if mod.Auto() {
 		source, sha = mod.Candidates[0].Source, mod.Candidates[0].SHA256
 		id = mod.ID + ".0"
 		if mod.Candidates[0].Context > 0 {
-			context = mod.Candidates[0].Context
+			ctxLen = mod.Candidates[0].Context
 		}
 	}
 	modelPath := l.sealed[id]
@@ -527,7 +529,18 @@ func runTests(ctx context.Context, s *store.Store, l *loaded, config *Configurat
 		devices = []string{config.Device}
 		prefer = devices
 	}
-	rep, err := eval.Run(ctx, eval.Options{Suite: suite, SuitePath: path, UnitRef: l.m.Ref(), ModelPath: modelPath, ModelRef: source, System: l.m.Entrypoint.SystemPrompt, Context: context, Chat: true, Devices: devices, Prefer: prefer, Progress: func(f string, a ...any) { emit("tests", fmt.Sprintf(f, a...), 0, int64(len(suite.Cases))) }})
+	// A documents app is accepted on its real path: retrieval over the
+	// suite's documents and the citation checks, not a bare prompt.
+	var generate func(context.Context, engine.Backend, engine.Request) (*engine.Result, error)
+	if slices.Contains(l.m.Capabilities, "documents") {
+		g, cleanup, derr := docs.EvalGenerator(suite, l.m.Ref(), l.m.Entrypoint.SystemPrompt)
+		if derr != nil {
+			return nil, derr
+		}
+		defer cleanup()
+		generate = g
+	}
+	rep, err := eval.Run(ctx, eval.Options{Suite: suite, SuitePath: path, UnitRef: l.m.Ref(), ModelPath: modelPath, ModelRef: source, System: l.m.Entrypoint.SystemPrompt, Context: ctxLen, Chat: true, Devices: devices, Prefer: prefer, Generate: generate, Progress: func(f string, a ...any) { emit("tests", fmt.Sprintf(f, a...), 0, int64(len(suite.Cases))) }})
 	if err != nil {
 		return nil, err
 	}

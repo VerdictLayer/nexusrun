@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -85,6 +86,11 @@ func (p *Pool) Run(ctx context.Context, req RunRequest) (*RunResponse, error) {
 		return nil, fmt.Errorf(
 			"unit %s declares %d tool(s); the warm-model daemon cannot carry tool calls yet — run it directly with `nexus run --no-daemon`",
 			m.Ref(), len(m.Tools))
+	}
+	// A documents app answers only from a collection, with its citations
+	// checked; a bare prompt would let its model answer from memory.
+	if slices.Contains(m.Capabilities, "documents") {
+		return nil, fmt.Errorf("unit %s answers from documents; ask it with `nexus docs ask <collection> <question> --app %s`", m.Ref(), m.Ref())
 	}
 	mod := m.Models[0]
 

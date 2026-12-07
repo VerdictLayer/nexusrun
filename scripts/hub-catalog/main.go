@@ -4,8 +4,8 @@
 //	go run ./scripts/hub-catalog validate hub/apps
 //	go run ./scripts/hub-catalog pack -url https://nexusrun.dev/hub/src/log-inspector-0.1.0.tar.gz \
 //	    -o dist/log-inspector-0.1.0.tar.gz examples/hub/log-inspector
-//	go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v3.json
-//	go run ./scripts/hub-catalog sign -key /secure/path/hub-signing.key dist/hub/catalog.v3.json
+//	go run ./scripts/hub-catalog build -apps hub/apps -o dist/hub/catalog.v4.json
+//	go run ./scripts/hub-catalog sign -key /secure/path/hub-signing.key dist/hub/catalog.v4.json
 //
 // The signing key is a base64 Ed25519 seed. Keep it out of this repository;
 // in CI pass it through an environment variable with -key-env.

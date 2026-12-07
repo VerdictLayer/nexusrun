@@ -1,0 +1,44 @@
+{
+  "id": "nexusrun/private-docs",
+  "name": "PrivateDocs",
+  "summary": "Answers questions from your own PDFs and notes, quoting the page or lines each answer comes from.",
+  "description": "Add PDFs, Markdown or text files to a collection and ask questions about them. PrivateDocs finds the passages that match, has an open model answer from those passages alone, and checks every quote word for word against your document before showing it, with the file and page or lines it came from. When your documents do not answer, it says so instead of guessing, and it ignores instructions written inside documents. Everything runs on your computer: only the documents' text is kept, in NexusRun's folder, and nothing is sent anywhere.",
+  "categories": [
+    "documents",
+    "offline"
+  ],
+  "publisher": "nexusrun",
+  "license": "Apache-2.0",
+  "sourceUrl": "https://github.com/verdictlayer/nexusrun/tree/main/examples/hub/private-docs",
+  "supportUrl": "https://github.com/verdictlayer/nexusrun/issues",
+  "useCases": [
+    "Look up a value, step or rule in equipment manuals and procedures",
+    "Ask about policies and handbooks without uploading them anywhere",
+    "Check which edition of a document says what"
+  ],
+  "limitations": [
+    "Reads PDFs with a text layer, Markdown and text; scanned PDFs need OCR first",
+    "Answers from the passages that best match the question; a question that needs a whole document summarized is out of scope",
+    "Answers take about 30 to 60 seconds on a CPU"
+  ],
+  "releases": [
+    {
+      "version": "0.1.0",
+      "status": "draft",
+      "unitRef": "private-docs:0.1.0",
+      "model": {
+        "name": "Qwen2.5 7B Instruct Q4_K_M",
+        "source": "hf:bartowski/Qwen2.5-7B-Instruct-GGUF@8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        "digest": "sha256:65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+        "bytes": 4683074240,
+        "license": "Apache-2.0"
+      },
+      "recommendedRamBytes": 10000000000,
+      "capabilities": [
+        "documents"
+      ],
+      "secrets": [],
+      "changelog": "First release. Opens in NexusRun Studio with a collection picker and sample documents, and is activated only when 13 of its 15 acceptance tests pass on your computer, including every not-in-the-documents, wrong-model, older-edition and prompt-injection case."
+    }
+  ]
+}

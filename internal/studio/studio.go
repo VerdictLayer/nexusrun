@@ -266,6 +266,7 @@ func (p *project) routes() http.Handler {
 	mux.HandleFunc("PUT /api/layout", p.scoped((*project).putLayout))
 	mux.HandleFunc("POST /api/run", p.scoped((*project).run))
 	p.hubRoutes(mux)
+	p.docsRoutes(mux)
 	return mux
 }
 

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,8 +30,9 @@ import (
 // SchemaVersion is the catalog format this client writes. Version 1 listed
 // per-platform bundles; version 2 lists portable unit sources with Ollama
 // models; version 3 adds Hugging Face models and each release's acceptance
-// gate. This client reads versions 2 and 3.
-const SchemaVersion = 3
+// gate; version 4 adds apps that answer from documents (the documents
+// capability). This client reads versions 2 to 4.
+const SchemaVersion = 4
 
 // minSchemaVersion is the oldest catalog format this client reads.
 const minSchemaVersion = 2
@@ -228,6 +230,15 @@ func (c *Catalog) Validate() error {
 				}
 				if e := r.Evaluation; e != nil && (e.MinPassed != 0 || e.Required != nil || e.Failed != nil) {
 					errs = append(errs, a.ID+"@"+r.Version+": evaluation gates need schema 3")
+				}
+			}
+		}
+		// A client that reads only schema 3 rejects a capability it does
+		// not know, and with it the whole catalog.
+		if c.SchemaVersion < 4 {
+			for _, r := range a.Releases {
+				if slices.Contains(r.Capabilities, "documents") {
+					errs = append(errs, a.ID+"@"+r.Version+": the documents capability needs schema 4")
 				}
 			}
 		}

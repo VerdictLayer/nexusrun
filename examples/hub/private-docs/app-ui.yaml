@@ -1,0 +1,36 @@
+schemaVersion: 1
+kind: application-ui
+layout: form
+title: PrivateDocs
+description: Ask questions about your own PDFs, Markdown and text files. Every answer quotes the passages it relies on and names the page or lines, and PrivateDocs says so when your documents do not answer.
+notice: Your documents stay on this computer. PrivateDocs keeps only their text, in NexusRun's folder, and sends nothing anywhere. Each quote is checked word for word against the document before it is shown; check important answers against the source.
+inputs:
+  - id: collection
+    type: collection
+    label: Documents
+    bind: collection
+    sampleDocuments: samples/documents
+  - id: question
+    type: textarea
+    label: Question
+    placeholder: What is the lockout code for breaker panel MCC-3?
+    bind: prompt
+    required: true
+    maxBytes: 2000
+submit:
+  label: Ask
+  action: run
+outputs:
+  - id: answer
+    type: answer
+    label: Answer
+samples:
+  - label: Lockout steps
+    input: question
+    file: samples/questions/lockout.txt
+  - label: Seal inspection
+    input: question
+    file: samples/questions/seal.txt
+  - label: Vacation carry-over
+    input: question
+    file: samples/questions/vacation.txt

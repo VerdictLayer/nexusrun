@@ -292,6 +292,7 @@ type installPlan struct {
 	Secrets       []string          `json:"secrets"`
 	Evaluation    *hub.Evaluation   `json:"publisherEvaluation,omitempty"`
 	Privacy       string            `json:"privacy"`
+	Access        []string          `json:"access"`
 	Storage       string            `json:"storage"`
 	Warnings      []string          `json:"warnings"`
 	Blockers      []string          `json:"blockers"`
@@ -312,7 +313,7 @@ func (h *hubState) makePlan(ctx context.Context, l *hub.Loaded, a *hub.App, rel 
 		ID: randomID(), App: a.ID, Name: a.Name, Version: rel.Version, Publisher: a.Publisher, License: a.License,
 		Model: rel.Model, RAM: hw.TotalRAMMB << 20, RecommendRAM: rel.RecommendedRAMBytes,
 		Capabilities: rel.Capabilities, Secrets: rel.Secrets, Evaluation: rel.Evaluation, Changelog: rel.Changelog,
-		Storage: hub.Root(h.home), DiskFree: hub.FreeBytes(h.home), Warnings: []string{}, Blockers: []string{},
+		Storage: hub.Root(h.home), DiskFree: hub.FreeBytes(h.home), Warnings: []string{}, Blockers: []string{}, Access: []string{},
 		expires: time.Now().Add(planLifetime), sequence: l.Sequence, from: from,
 	}
 	if rel.Source != nil {
@@ -388,8 +389,20 @@ func (h *hubState) makePlan(ctx context.Context, l *hub.Loaded, a *hub.App, rel 
 	if pl.RAM > 0 && pl.RecommendRAM > 0 && pl.RAM < pl.RecommendRAM {
 		pl.Warnings = append(pl.Warnings, fmt.Sprintf("This computer has %s of memory, less than the %s recommended. The app may be slow or fail to load its model.", hub.Human(pl.RAM), hub.Human(pl.RecommendRAM)))
 	}
-	if len(rel.Capabilities) > 0 || len(rel.Secrets) > 0 {
-		pl.Blockers = append(pl.Blockers, "This app asks for access Studio does not grant yet ("+strings.Join(append(append([]string{}, rel.Capabilities...), rel.Secrets...), ", ")+"). Install it with the nexus command instead.")
+	// Studio grants the documents capability: the app reads only the
+	// collections the person picks in its form. Anything else it cannot
+	// grant yet.
+	var ungranted []string
+	for _, c := range rel.Capabilities {
+		if c == "documents" {
+			pl.Access = append(pl.Access, "Reads the documents you add to a collection and choose in its form. Their text is kept in NexusRun's folder on this computer; the original files are not copied, and nothing is sent anywhere.")
+			continue
+		}
+		ungranted = append(ungranted, c)
+	}
+	ungranted = append(ungranted, rel.Secrets...)
+	if len(ungranted) > 0 {
+		pl.Blockers = append(pl.Blockers, "This app asks for access Studio does not grant yet ("+strings.Join(ungranted, ", ")+"). Install it with the nexus command instead.")
 	}
 	pl.Privacy = "Runs on this computer. Studio downloads only the files listed above and sends nothing about you, your files or your answers anywhere."
 	return pl
@@ -1117,6 +1130,24 @@ func (p *project) hubRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.busy.Store(false)
+
+	// A documents app answers from the chosen collection. The question
+	// goes on standard input, not the command line.
+	if b.Collection != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), appRunTimeout)
+		defer cancel()
+		start := time.Now()
+		ans, err := p.askCollection(ctx, rec.Dir, b.Collection, b.Prompt)
+		if r.Context().Err() != nil {
+			return // the page stopped the run
+		}
+		if err != nil {
+			fail(w, http.StatusUnprocessableEntity, "%v", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"version": rec.Version, "tookMs": time.Since(start).Milliseconds(), "model": rec.ModelSource, "answer": ans})
+		return
+	}
 
 	// Inputs go in private files, never on the command line, where other
 	// accounts on this computer could read them.

@@ -153,3 +153,89 @@ func TestGenericIsValid(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+const docsUI = `schemaVersion: 1
+kind: application-ui
+layout: form
+title: PrivateDocs
+inputs:
+  - id: collection
+    type: collection
+    label: Documents
+    bind: collection
+    sampleDocuments: samples/documents
+  - id: question
+    type: textarea
+    label: Question
+    bind: prompt
+    required: true
+submit: {label: Ask, action: run}
+outputs:
+  - {id: answer, type: answer, label: Answer}
+`
+
+func TestCollectionInput(t *testing.T) {
+	d, err := Parse([]byte(docsUI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.Bind(map[string]Value{"collection": {Text: "col_0123456789abcdef"}, "question": {Text: "What is the lockout code?"}})
+	if err != nil || b.Collection != "col_0123456789abcdef" || b.Prompt != "What is the lockout code?" || b.Input != nil {
+		t.Fatalf("bound %+v, %v", b, err)
+	}
+	for name, vals := range map[string]map[string]Value{
+		"no collection": {"question": {Text: "q"}},
+		"bad id":        {"collection": {Text: "../x"}, "question": {Text: "q"}},
+		"no question":   {"collection": {Text: "col_0123456789abcdef"}},
+	} {
+		if _, err := d.Bind(vals); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	bad := map[string]string{
+		"two collections": strings.Replace(docsUI, "  - id: question", "  - id: other\n    type: collection\n    label: Other\n    bind: collection\n  - id: question", 1),
+		"prompt-bound":    strings.Replace(docsUI, "bind: collection", "bind: prompt", 1),
+		"text output":     strings.Replace(docsUI, "type: answer", "type: text", 1),
+		"escaping folder": strings.Replace(docsUI, "samples/documents", "../documents", 1),
+		"with attachment": strings.Replace(docsUI, "submit:", "  - id: f\n    type: file\n    label: F\n    accept: [\".txt\"]\n    bind: input\nsubmit:", 1),
+		"answer alone":    strings.Replace(strings.Replace(docsUI, "type: collection", "type: text", 1), "bind: collection", "bind: prompt", 1),
+	}
+	for name, y := range bad {
+		if _, err := Parse([]byte(y)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestSampleDocumentFiles(t *testing.T) {
+	d, _ := Parse([]byte(docsUI))
+	dir := t.TempDir()
+	sd := filepath.Join(dir, "samples", "documents")
+	os.MkdirAll(filepath.Join(sd, "sub"), 0o755)
+	os.WriteFile(filepath.Join(sd, "b.md"), []byte("# B"), 0o644)
+	os.WriteFile(filepath.Join(sd, "a.pdf"), []byte("%PDF"), 0o644)
+	os.WriteFile(filepath.Join(sd, "run.sh"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("x"), 0o644)
+	os.Symlink(filepath.Join(dir, "secret.txt"), filepath.Join(sd, "link.txt"))
+	got, err := d.SampleDocumentFiles(dir)
+	if err != nil || strings.Join(got, ",") != "samples/documents/a.pdf,samples/documents/b.md" {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func TestPrivateDocsDescriptorLoads(t *testing.T) {
+	const dir = "../../examples/hub/private-docs"
+	d, err := Load(dir)
+	if err != nil || d == nil || d.CollectionInput() == nil {
+		t.Fatalf("load: %v", err)
+	}
+	files, err := d.SampleDocumentFiles(dir)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("sample documents %v, %v", files, err)
+	}
+	for _, s := range d.Samples {
+		if _, err := d.ReadSample(dir, s.Label); err != nil {
+			t.Error(err)
+		}
+	}
+}

@@ -12,7 +12,6 @@ import (
 
 	"github.com/verdictlayer/nexusrun/internal/docs"
 	"github.com/verdictlayer/nexusrun/internal/engine"
-	"github.com/verdictlayer/nexusrun/internal/eval"
 	"github.com/verdictlayer/nexusrun/internal/hardware"
 	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
@@ -594,75 +593,4 @@ func printAnswer(ans *docs.Answer) {
 	if ans.Omitted > 0 {
 		fmt.Printf("Note: %d more matching passages did not fit the model's context.\n", ans.Omitted)
 	}
-}
-
-// documentsEvalGenerate prepares evaluation of a documents app: the suite's
-// documents are indexed into a throwaway collection, and each case's prompt
-// is asked of it through the same retrieval, prompt and citation checks as
-// `nexus docs ask`. The returned text is RenderAnswer's, which the suite's
-// assertions check.
-func documentsEvalGenerate(m *manifest.Manifest, suite *eval.Suite) (func(context.Context, engine.Backend, engine.Request) (*engine.Result, error), func(), error) {
-	files := suite.DocumentFiles()
-	if len(files) == 0 {
-		return nil, nil, fmt.Errorf("%s answers from documents, so its eval suite must list documents: to index", m.Ref())
-	}
-	tmp, err := os.MkdirTemp("", "nexus-docs-eval-*")
-	if err != nil {
-		return nil, nil, err
-	}
-	cleanup := func() { os.RemoveAll(tmp) }
-	ds := docs.NewStore(tmp)
-	col, err := ds.Create("evaluation")
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	var parsed []*docs.Document
-	for _, f := range files {
-		d, err := docs.ParseBytes(f.Path, f.Data, docs.DefaultLimits)
-		if err != nil {
-			cleanup()
-			return nil, nil, fmt.Errorf("documents: %w", err)
-		}
-		parsed = append(parsed, d)
-	}
-	if _, err := ds.Import(col.ID, parsed); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	snap, err := ds.Snapshot(col.ID)
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	generate := func(ctx context.Context, b engine.Backend, req engine.Request) (*engine.Result, error) {
-		var last *engine.Result
-		var tokens int
-		gen := func(ctx context.Context, system, user string, maxTokens int, schema string) (string, error) {
-			r := req
-			r.System, r.Prompt, r.MaxTokens, r.Chat, r.Messages, r.Tools = system, user, maxTokens, true, nil, nil
-			r.JSONSchema = schema
-			res, err := b.Generate(ctx, r)
-			if err != nil {
-				return "", err
-			}
-			last = res
-			tokens += res.TokensOut
-			return res.Text, nil
-		}
-		ans, err := docs.Ask(ctx, snap, req.Prompt, gen, docs.AskOptions{
-			ContextTokens: req.Context,
-			Guidance:      m.Entrypoint.SystemPrompt,
-		})
-		if err != nil {
-			return nil, err
-		}
-		out := &engine.Result{Text: docs.RenderAnswer(ans), Backend: b.Name(), Device: req.Device}
-		if last != nil {
-			out.Backend, out.Device, out.EvalTPS = last.Backend, last.Device, last.EvalTPS
-		}
-		out.TokensOut = tokens
-		return out, nil
-	}
-	return generate, cleanup, nil
 }

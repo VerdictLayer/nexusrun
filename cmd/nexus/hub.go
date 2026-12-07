@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/verdictlayer/nexusrun/internal/hardware"
 	"github.com/verdictlayer/nexusrun/internal/hub"
 	installer "github.com/verdictlayer/nexusrun/internal/install"
+	"github.com/verdictlayer/nexusrun/internal/manifest"
 	"github.com/verdictlayer/nexusrun/internal/store"
 )
 
@@ -250,10 +252,10 @@ any previously installed version active; the version it replaces is kept,
 and ` + "`nexus hub rollback`" + ` restores it.
 
 For a computer without internet access, copy the source archive and the catalog
-files (catalog.v3.json and catalog.v3.json.sig) to it, with the model already in
+files (catalog.v4.json and catalog.v4.json.sig) to it, with the model already in
 its NexusRun store or Ollama, and run:
 
-  nexus hub install --catalog ./catalog.v3.json --from ./app.tar.gz publisher/app`,
+  nexus hub install --catalog ./catalog.v4.json --from ./app.tar.gz publisher/app`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, home, err := load(cmd)
@@ -548,12 +550,20 @@ func newHubRunCmd() *cobra.Command {
 		Long: `Run runs the installed app with ` + "`nexus run`" + ` on this computer's inference
 engine. Everything after -- is passed to it, for example:
 
-  nexus hub run nexusrun/log-inspector -- --input ./app.log`,
+  nexus hub run nexusrun/log-inspector -- --input ./app.log
+
+An app that answers from documents is asked with ` + "`nexus docs ask`" + ` instead; give
+the collection and the question after --:
+
+  nexus hub run nexusrun/private-docs -- col_1234abcd5678ef90 "What is the lockout code?"`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rec, err := hubInstalled(cmd, args[0])
 			if err != nil {
 				return err
+			}
+			if m, err := manifest.Load(rec.Dir); err == nil && slices.Contains(m.Capabilities, "documents") {
+				return runSelf(append(append([]string{"docs", "ask"}, args[1:]...), "--app", rec.Dir))
 			}
 			return runSelf(append([]string{"run", rec.Dir}, args[1:]...))
 		},

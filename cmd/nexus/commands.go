@@ -29,6 +29,7 @@ import (
 	"github.com/verdictlayer/nexusrun/internal/bench"
 	"github.com/verdictlayer/nexusrun/internal/checkpoint"
 	"github.com/verdictlayer/nexusrun/internal/daemon"
+	"github.com/verdictlayer/nexusrun/internal/docs"
 	"github.com/verdictlayer/nexusrun/internal/engine"
 	"github.com/verdictlayer/nexusrun/internal/eval"
 	"github.com/verdictlayer/nexusrun/internal/hardware"
@@ -263,6 +264,13 @@ func newRunCmd() *cobra.Command {
 					return err
 				}
 				srcDir = tmp
+			}
+
+			// A documents app answers only from a collection, through
+			// retrieval and citation checks; a bare prompt would let its
+			// model answer from memory.
+			if slices.Contains(m.Capabilities, "documents") {
+				return fmt.Errorf("%s answers from documents; ask it with: %s docs ask <collection> \"<question>\" --app %s", m.Ref(), binName, ref)
 			}
 
 			// Script units execute a program instead of prompting a model.
@@ -907,6 +915,10 @@ func unitNeedsDirectRun(ctx context.Context, s *store.Store, ref string) bool {
 	if len(m.Tools) > 0 || len(m.MCPServers) > 0 {
 		return true
 	}
+	// A documents app is refused below with the command that asks it.
+	if slices.Contains(m.Capabilities, "documents") {
+		return true
+	}
 	for _, mod := range m.Models {
 		if mod.Auto() {
 			return true
@@ -1152,7 +1164,7 @@ of trusting a published number.`,
 			// so its cases are scored on that whole path, not a bare prompt.
 			var generate func(context.Context, engine.Backend, engine.Request) (*engine.Result, error)
 			if slices.Contains(m.Capabilities, "documents") {
-				g, cleanupDocs, derr := documentsEvalGenerate(m, suite)
+				g, cleanupDocs, derr := docs.EvalGenerator(suite, m.Ref(), m.Entrypoint.SystemPrompt)
 				if derr != nil {
 					return derr
 				}
