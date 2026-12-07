@@ -10,6 +10,8 @@ require (
 	oras.land/oras-go/v2 v2.6.2
 )
 
+require github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa // indirect
+
 require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/landlock-lsm/go-landlock v0.9.0

@@ -19,6 +19,7 @@ var (
 const binName = "nexus"
 
 func main() {
+	configureDocs()
 	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", binName, err)
 		os.Exit(1)
@@ -44,6 +45,7 @@ without containers, and picks the fastest accelerator available on each host.`,
 		newInitCmd(),
 		newInstallCmd(),
 		newHubCmd(),
+		newDocsCmd(),
 		newRuntimeCmd(),
 		newBundleCmd(),
 		newBuildCmd(),
@@ -72,6 +74,7 @@ without containers, and picks the fastest accelerator available on each host.`,
 		newCheckpointCmd(),
 		newToolsCmd(),
 		newSandboxExecCmd(),
+		newDocsExtractChildCmd(),
 	)
 	return root
 }
