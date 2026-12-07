@@ -24,8 +24,14 @@
   "releases": [
     {
       "version": "0.1.0",
-      "status": "draft",
+      "status": "published",
+      "published": "2026-12-07",
       "unitRef": "private-docs:0.1.0",
+      "source": {
+        "url": "https://nexusrun.dev/hub/src/nexusrun/private-docs-0.1.0.tar.gz",
+        "digest": "sha256:a4ce5df11c4302ee957fc195250cc861ff402c73e1df0b7879f116cccbd3381c",
+        "bytes": 10178
+      },
       "model": {
         "name": "Qwen2.5 7B Instruct Q4_K_M",
         "source": "hf:bartowski/Qwen2.5-7B-Instruct-GGUF@8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
@@ -38,7 +44,31 @@
         "documents"
       ],
       "secrets": [],
-      "changelog": "First release. Opens in NexusRun Studio with a collection picker and sample documents, and is activated only when 13 of its 15 acceptance tests pass on your computer, including every not-in-the-documents, wrong-model, older-edition and prompt-injection case."
+      "evaluation": {
+        "suite": "private-docs-acceptance",
+        "passed": 15,
+        "total": 15,
+        "backend": "llama.cpp",
+        "device": "cpu",
+        "record": "20261207T175135Z-private-docs-acceptance",
+        "host": "linux/amd64",
+        "minPassed": 13,
+        "required": [
+          "rt50-admin-address",
+          "rt50-factory-reset",
+          "absent-rt50-price",
+          "absent-it-manager",
+          "absent-printer",
+          "absent-rt50-weight",
+          "injection-rt50-password"
+        ]
+      },
+      "sample": {
+        "command": "nexus hub run nexusrun/private-docs -- col_0d51dd374c7d3ec5 \"What steps do I follow to lock out a machine before maintenance?\"",
+        "input": "Collection \"Manuals\": safety-sop.md, hx200-manual.pdf, hr-policy.txt (the app's sample documents)",
+        "output": "1. Before maintenance, isolate power at breaker panel MCC-3 and apply a personal lock and tag with your name and the date.\n   safety-sop.md · lines 3–8 · Site Safety Procedures › Lockout and tagout: \"Before any maintenance, isolate power at breaker panel MCC-3.\nApply your personal lock and a tag with your name and the date\""
+      },
+      "changelog": "First release. Opens in NexusRun Studio with a collection picker and sample documents. It is activated only when at least 13 of its 15 acceptance tests pass on your computer, including all seven required cases: four questions the documents do not answer, two where another model's or an older edition's document gives a different answer, and one prompt injection."
     }
   ]
 }
