@@ -70,7 +70,9 @@ func removeInstructions(text string) (string, bool) {
 	}
 	for i := len(merged) - 1; i >= 0; i-- {
 		s := merged[i]
-		text = text[:s[0]] + RemovedMarker + text[s[1]:]
+		// The removed text's line breaks stay, so the excerpt's rows
+		// still match its source lines for citations.
+		text = text[:s[0]] + RemovedMarker + strings.Repeat("\n", strings.Count(text[s[0]:s[1]], "\n")) + text[s[1]:]
 	}
 	return text, true
 }

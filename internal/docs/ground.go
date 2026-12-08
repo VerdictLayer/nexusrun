@@ -353,14 +353,15 @@ func Validate(raw string, ev []Evidence) (*Answer, []string) {
 				add("claim %d quotes text NexusRun removed; it is not the document's words", n)
 				continue
 			}
-			exact, ok := findQuote(e.Text, q.Text)
+			start, end, ok := findQuoteSpan(e.Text, q.Text)
 			if !ok {
 				add("claim %d quote is not word for word from %s: %q", n, e.ID, truncRunes(q.Text, 60))
 				continue
 			}
+			loc := quoteLocator(e, start, end)
 			claim.Citations = append(claim.Citations, Citation{
-				EvidenceID: e.ID, Cite: e.Cite, DocID: e.DocID, DocName: e.DocName,
-				Revision: e.Revision, Locator: e.Locator, Quote: exact,
+				EvidenceID: e.ID, Cite: e.DocName + " · " + loc.String(), DocID: e.DocID, DocName: e.DocName,
+				Revision: e.Revision, Locator: loc, Quote: e.Text[start:end],
 			})
 			excerptsCited[e.ChunkID] = true
 		}
@@ -422,11 +423,21 @@ func extractJSON(raw string) ([]byte, error) {
 // matching span of the original text so what is displayed is the document's
 // own wording.
 func findQuote(text, quote string) (string, bool) {
+	start, end, ok := findQuoteSpan(text, quote)
+	if !ok {
+		return "", false
+	}
+	return text[start:end], true
+}
+
+// findQuoteSpan is findQuote's match as byte offsets: text[start:end] is the
+// quote as the document has it.
+func findQuoteSpan(text, quote string) (start, end int, ok bool) {
 	nt, offs := normalizeForMatch(text)
 	nq, _ := normalizeForMatch(quote)
 	nq = strings.Trim(nq, " .,;:")
 	if nq == "" {
-		return "", false
+		return 0, 0, false
 	}
 	i := strings.Index(nt, nq)
 	if i < 0 {
@@ -438,15 +449,36 @@ func findQuote(text, quote string) (string, bool) {
 		// own text.
 		nq, i = trimmedMatch(nt, nq)
 		if i < 0 {
-			return "", false
+			return 0, 0, false
 		}
 	}
-	start, end := offs[i], offs[i+len(nq)-1]
-	// end is the byte offset of the last matched rune; extend to its end.
-	for end < len(text) && !runeStartAt(text, end+1) {
-		end++
+	start, last := offs[i], offs[i+len(nq)-1]
+	// last is the byte offset of the last matched rune; extend to its end.
+	for last < len(text) && !runeStartAt(text, last+1) {
+		last++
 	}
-	return strings.TrimSpace(text[start : end+1]), true
+	end = last + 1
+	for start < end && strings.ContainsRune(" \t\n\r", rune(text[start])) {
+		start++
+	}
+	for end > start && strings.ContainsRune(" \t\n\r", rune(text[end-1])) {
+		end--
+	}
+	return start, end, true
+}
+
+// quoteLocator narrows an excerpt's locator to the lines its quote is on:
+// "line 7" rather than the excerpt's "lines 3–14". A PDF keeps its page. An
+// excerpt whose rows are not its source lines one for one (a line too long
+// for one chunk is split) keeps its whole range.
+func quoteLocator(e *Evidence, start, end int) Locator {
+	l := e.Locator
+	if l.Page > 0 || l.StartLine == 0 || strings.Count(e.Text, "\n") != l.EndLine-l.StartLine {
+		return l
+	}
+	l.EndLine = l.StartLine + strings.Count(e.Text[:end], "\n")
+	l.StartLine += strings.Count(e.Text[:start], "\n")
+	return l
 }
 
 func trimmedMatch(nt, nq string) (string, int) {
